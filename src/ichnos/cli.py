@@ -120,6 +120,17 @@ def cmd_explain(args) -> int:
     return 0
 
 
+def cmd_memo(args) -> int:
+    from . import memo
+
+    root, store = _setup(args)
+    if args.action == "pull":
+        print(f"ichnos: {memo.pull(root, store.path, args.remote)} remembered runs fetched from {args.remote}")
+    else:
+        print(f"ichnos: {memo.push(root, store.path, args.remote)} remembered runs published to {args.remote}")
+    return 0
+
+
 def cmd_doctor(_args) -> int:
     caps = strace.capabilities()
     print(f"ichnos {__version__}")
@@ -162,6 +173,13 @@ def main(argv: list[str] | None = None) -> int:
     explain.add_argument("--show", action="store_true", help="list everything it depends on")
     explain.add_argument("command", nargs=argparse.REMAINDER)
     explain.set_defaults(func=cmd_explain)
+
+    memo = sub.add_parser("memo", help="share the memory through the git remote (refs/ichnos/memo)")
+    memo.add_argument("action", choices=["pull", "push"])
+    memo.add_argument("--remote", default="origin")
+    memo.add_argument("--root")
+    memo.add_argument("--store")
+    memo.set_defaults(func=cmd_memo)
 
     doctor = sub.add_parser("doctor", help="check that tracing works on this machine")
     doctor.set_defaults(func=cmd_doctor)
