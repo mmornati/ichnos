@@ -128,6 +128,26 @@ and `bpftrace` is still several seconds behind when they end: it writes 1.5 GB o
 single thread. Plain runs on this machine also vary by 30 s from one to the next, so these
 figures are rough. The next gain is in producing fewer events, not in reading them faster.
 
+Fewer events were then reported: looks at paths under system folders (23% of the events of a
+sample of 240 classes, Python looking for its modules), the end of folder listings and `fcntl`
+commands that change nothing. 28% fewer events on that sample, and the same footprints for all
+1,132 classes of the whole suite. Leaving out every look already seen in the same unit would
+remove 43% of the events, but `bpftrace` can only do that with a table of several hundred
+megabytes in the kernel.
+
+Elapsed time of the whole suite after that, in the order the runs were made:
+
+| Run | Seconds |
+|---|---|
+| Plain | 194 |
+| eBPF | 221 (tests 192, waiting for `bpftrace` 7, reading 21) |
+| Plain | 269 |
+| eBPF | 177 (tests 161, waiting for `bpftrace` 4, reading 11) |
+| Plain | 151 |
+
+Plain runs range from 151 to 269 s on this machine, more than the difference being measured.
+Fastest against fastest, eBPF is at 1.2× plain. A quieter machine is needed to say more.
+
 On a GitHub-hosted runner (4 processors, Linux 7.0, `bpftrace` 0.25): a session starts in 0.8 s
 and stops in 0.3 s, all four processors are seen, and the 67 tests of Ichnos pass under eBPF.
 No real project has been traced there with eBPF yet.
