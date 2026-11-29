@@ -6,6 +6,7 @@ import argparse
 import concurrent.futures
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -26,7 +27,13 @@ def _common(p: argparse.ArgumentParser) -> None:
 
 def _setup(args) -> tuple[Path, Store]:
     root = Path(args.root).resolve() if args.root else git_root(Path.cwd())
-    store = Path(args.store or os.environ.get("ICHNOS_STORE") or root / ".ichnos" / "memo")
+    store = Path(args.store or os.environ.get("ICHNOS_STORE") or root / ".ichnos" / "memo").resolve()
+    # A memory committed to the repository could be written by the very change under test.
+    if store == root or root in store.parents:
+        tracked = subprocess.run(["git", "-C", str(root), "ls-files", "--", str(store)], capture_output=True)
+        if tracked.stdout.strip():
+            sys.exit(f"ichnos: refusing {store}: it holds files tracked by git, so a pull request could "
+                     "forge a passing result. Keep the memory out of the commits.")
     return root, Store(store)
 
 

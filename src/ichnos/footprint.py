@@ -243,7 +243,9 @@ class Builder:
             return
         if name in OPEN_CALLS:
             flags = " ".join(call.args[1:] if name == "open" else call.args[2:])
-            writing = "O_WRONLY" in flags or "O_RDWR" in flags
+            # O_RDWR reads as well as writes: it stays a read, and the run is then found impure
+            # if it really changed the file.
+            writing = "O_WRONLY" in flags
             if call.ok:
                 if writing:
                     if "O_CREAT" in flags and call.comm in COPIERS:

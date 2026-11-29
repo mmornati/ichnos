@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -24,7 +25,8 @@ def capabilities() -> dict[str, bool]:
     global _capabilities
     if _capabilities is None:
         caps = {"available": False, "seccomp": False, "comm": False}
-        if shutil.which("strace"):
+        # ICHNOS_NO_TRACE=1 runs everything plainly: a baseline for timings, or an off switch.
+        if shutil.which("strace") and os.environ.get("ICHNOS_NO_TRACE") != "1":
             def works(*flags: str) -> bool:
                 cmd = ["strace", "-f", "-qq", *flags, "-e", "trace=?chdir", "-o", "/dev/null", "--", "true"]
                 try:

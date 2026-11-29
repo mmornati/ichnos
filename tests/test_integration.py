@@ -131,6 +131,18 @@ class TestBasics(Case):
         self.write("other/c.txt", "edited")
         self.assertEqual(self.run_unit(*cmd, extra=("--input", "other/c.txt", "--key", "v1")), "ran")
 
+    def test_a_file_opened_for_reading_and_writing_is_an_input(self):
+        cmd = self.script("print(open('data/a.txt', 'r+').read())")
+        self.assertEqual(self.run_unit(*cmd), "ran")
+        self.assertEqual(self.run_unit(*cmd), "skipped")
+        self.write("data/a.txt", "edited")
+        self.assertEqual(self.run_unit(*cmd), "ran")
+
+    def test_a_memory_committed_to_the_repository_is_refused(self):
+        self.run_unit("cat", "data/a.txt")
+        git(self.root, "add", "-f", ".ichnos")
+        self.assertEqual(self.run_unit("cat", "data/a.txt"), "failed")
+
     def test_generated_files_are_not_inputs(self):
         cmd = ["sh", "-c", "mkdir -p out && cat data/a.txt > out/built.txt && cat out/built.txt"]
         self.run_unit(*cmd)
