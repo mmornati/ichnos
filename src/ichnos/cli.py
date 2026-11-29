@@ -30,10 +30,22 @@ def _setup(args) -> tuple[Path, Store]:
     store = Path(args.store or os.environ.get("ICHNOS_STORE") or root / ".ichnos" / "memo").resolve()
     # A memory committed to the repository could be written by the very change under test.
     if store == root or root in store.parents:
-        tracked = subprocess.run(["git", "-C", str(root), "ls-files", "--", str(store)], capture_output=True)
-        if tracked.stdout.strip():
-            sys.exit(f"ichnos: refusing {store}: it holds files tracked by git, so a pull request could "
-                     "forge a passing result. Keep the memory out of the commits.")
+        refuse = None
+        nearest = next(d for d in (store, *store.parents) if d.is_dir())
+        try:
+            inside = git_root(nearest).resolve() != root  # a submodule: its history is not ours to check
+            tracked = subprocess.run(["git", "-C", str(root), "ls-files", "--", str(store)], capture_output=True,
+                                     check=True).stdout.strip()
+        except (OSError, subprocess.CalledProcessError):
+            refuse = "git could not say whether it is tracked"
+        else:
+            if inside:
+                refuse = "it sits in another git repository"
+            elif tracked:
+                refuse = "it holds files tracked by git, so a pull request could forge a passing result"
+        if refuse:
+            sys.exit(f"ichnos: refusing the memory at {store}: {refuse}. Keep it out of the commits, "
+                     "or point --store outside the repository.")
     return root, Store(store)
 
 
