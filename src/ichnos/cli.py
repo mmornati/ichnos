@@ -218,7 +218,8 @@ def cmd_doctor(_args) -> int:
 
     caps = strace.capabilities()
     print(f"ichnos {__version__}")
-    print(f"eBPF usable (bpftrace as root): {'yes' if ebpf.works() else 'no'}")
+    usable, why = ebpf.works()
+    print(f"eBPF usable (bpftrace as root): {'yes' if usable else 'no: ' + why}")
     print(f"strace usable: {'yes' if caps['available'] else 'no'}")
     print(f"  low-overhead mode (seccomp): {'yes' if caps['seccomp'] else 'no'}")
     print(f"  process names (copy tools are recognised): {'yes' if caps['comm'] else 'no'}")

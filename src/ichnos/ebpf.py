@@ -61,8 +61,25 @@ AT_NAMES = {"openat", "openat2", "newfstatat", "statx", "faccessat", "faccessat2
 F_DUPFD, F_DUPFD_CLOEXEC = 0, 1030
 
 
+def tracepoints(events: str = EVENTS) -> set[str]:
+    """The syscall tracepoints of this kernel. Their folder is often readable by root only."""
+    try:
+        return set(os.listdir(events))
+    except OSError:
+        pass
+    how = _root()
+    if how is None:
+        return set()
+    try:
+        listed = subprocess.run([*how, "ls", events], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return set()
+    return set(listed.stdout.split()) if listed.returncode == 0 else set()
+
+
 def program(mark: str, events: str = EVENTS) -> str:
     """The bpftrace script, for the syscalls this kernel has."""
+    known = tracepoints(events)
     row = '"%llu\\t%d\\t%d\\t{name}\\t%d\\t%d\\t%d\\t%s\\t%s\\n", nsecs, pid, tid, {ret}, {a}, {b}, comm, {s}'
     fill = "." * 150  # bpftrace buffers its output file: these lines push READY out of the buffer
     out = [
@@ -85,7 +102,7 @@ def program(mark: str, events: str = EVENTS) -> str:
         + row.format(name="execve", ret="args->ret", a="0", b="0", s='""') + "); }",
     ]
     for trace, (name, path, a, b) in CALLS.items():
-        if not os.path.isdir(f"{events}/sys_enter_{trace}"):
+        if f"sys_enter_{trace}" not in known:
             continue
         na, nb = (f"args->{a}" if a else "0"), (f"args->{b}" if b else "0")
         if path:
@@ -119,20 +136,22 @@ def _root() -> list[str] | None:
 
 def available() -> bool:
     """Whether a session can be attempted here. Only starting one tells for sure: see `works`."""
-    return bool(shutil.which("bpftrace")) and os.path.isdir(EVENTS) and _root() is not None
+    return bool(shutil.which("bpftrace")) and _root() is not None
 
 
-def works() -> bool:
-    """Starts a session for a moment."""
-    if not available():
-        return False
+def works() -> tuple[bool, str]:
+    """Starts a session for a moment. Returns whether it worked, and why not."""
+    if not shutil.which("bpftrace"):
+        return False, "bpftrace is not installed"
+    if _root() is None:
+        return False, "not root, and sudo asks for a password"
     try:
         session = Session()
         session.stop()
         session.close()
-        return session.sound
-    except (OSError, RuntimeError):
-        return False
+        return session.sound, "" if session.sound else "events were lost"
+    except (OSError, RuntimeError) as error:
+        return False, " ".join(str(error).split())[-300:]
 
 
 class Session:
