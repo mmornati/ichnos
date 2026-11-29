@@ -91,6 +91,10 @@ class TestWatch(Case):
         self.assertIn("was replaced during the job", self.job("cp data/a.txt t && mv t data/a.txt"))
         self.assertFalse(self.skipped())
 
+    def test_a_job_that_touched_no_file_of_the_repository_is_not_remembered(self):
+        self.assertIn("it touched no file of the repository", self.job("cat /etc/hostname > /dev/null"))
+        self.assertFalse(self.skipped())
+
     def test_a_job_that_was_not_watched_is_not_remembered(self):
         said = self.ichnos("watch", "stop", "--id", "job").stderr
         self.assertIn("it was not being watched", said)

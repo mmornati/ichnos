@@ -278,4 +278,9 @@ def stop(root: Path, name: str, timeout: float = 120.0,
             footprint.files[path] = snapshot.files[path]
         else:
             footprint.exists[path] = "file"
+    if not footprint.files and not footprint.exists:
+        # Seen on a real job: an action that reads the repository through GitHub's API, not from
+        # the checkout. Remembered, it would have been skipped whatever changed.
+        return None, ["it touched no file of the repository: what it depends on is somewhere Ichnos cannot see"], \
+            seconds, snapshot
     return footprint, [], seconds, snapshot
