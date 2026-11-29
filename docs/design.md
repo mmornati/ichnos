@@ -38,6 +38,34 @@ ignored. Ignored files are treated as build outputs, not inputs.
 - **A run that modifies a file it read is not remembered.**
 - **Symlinks and submodules** inside the repository become dependencies on the link itself.
 
+### Two tracers, one set of rules
+
+| | eBPF (`bpftrace`) | `strace` |
+|---|---|---|
+| Needs | root, or `sudo` without a password | nothing |
+| How | the kernel reports each call as it returns; nothing is stopped | stops the process at every call |
+| One tracer for | the whole run: units are told apart afterwards | each unit |
+| Fixed cost | about one second per run, to start and stop | none |
+
+Both end as the same list of calls, read by the same rules, and the test suite runs under each.
+eBPF is used when it is available.
+
+With eBPF, a unit asks to be watched by trying to enter a folder whose name only Ichnos knows,
+because process ids are not the same inside a container and in the kernel. Anything doubtful makes
+a unit run but not be remembered, and its outcome says why: events lost by `bpftrace`, a path
+longer than `bpftrace` carries (about 200 bytes before version 0.21, 1,024 after), a line of the
+trace that is not an event, a descriptor whose path is not known. A unit that uses io_uring,
+`chroot` or a 32-bit program is not remembered either: under `strace` those go unnoticed.
+
+Three things learnt the hard way, all on GitHub's runners (Linux 7.0, `bpftrace` 0.25):
+
+- The per-syscall tracepoints report one processor out of four there, without a warning. Ichnos
+  uses the raw tracepoint that covers every syscall, which reports them all.
+- A path read when a call starts may not be in memory yet, and reads as empty. Everything is read
+  when the call returns.
+- `bpftrace` drops what is left in its buffers when told to stop. Ichnos first waits for an echo
+  of its own to come back through the same buffers, twice.
+
 ### Without tracing: the whole tree
 
 `ichnos run --whole-tree`, `ichnos seen` and `ichnos remember` tie a result to one hash of every
@@ -62,6 +90,7 @@ request could write.
 | The `.git` folder itself (`git describe`) | `--key "$(git describe)"` |
 | A decision made from a file's size or date alone | `--strict-stat` |
 | Flaky tests | Partly handled: see below |
+| io_uring, `chroot`, 32-bit programs | Detected with eBPF: the unit is not remembered. Not seen with `strace` |
 | macOS and Windows | Commands run untraced and are never skipped |
 
 ## Flaky tests
@@ -110,6 +139,9 @@ Whoever can write the memory can make CI skip a test, so writing it is as sensit
   publish.
 - A memory folder that contains files tracked by git is refused, so a pull request cannot commit one.
 - Pulling takes only plain record files from the shared ref, never links or other paths.
+- The code under test runs with the rights of Ichnos itself. It can hide from either tracer, or
+  write records directly. That is no more than editing the tests: Ichnos guards against stale
+  results, not against the author of the change.
 - Still to do: protect `refs/ichnos/*` with a repository ruleset, and stop a same-repository pull
   request that edits the workflow from reading the secret.
 
@@ -128,5 +160,4 @@ Whoever can write the memory can make CI skip a test, so writing it is as sensit
 
 - Test-runner adapters that split a suite into units (`unittest` classes, `pytest` files).
 - Running the affected tests first when nothing can be skipped.
-- A lighter tracer than `strace` (eBPF or a preloaded library): `strace` is four fifths of the overhead.
 - Anything for macOS.
