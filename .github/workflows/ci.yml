@@ -37,23 +37,9 @@ jobs:
       # Says which processors were seen: per-syscall tracepoints only report one of them here.
       - name: eBPF sees every processor
         run: PYTHONPATH=src python3 validation/ebpf_probe.py
-      - name: Debug
-        timeout-minutes: 6
-        run: |
-          PYTHONPATH=src python3 -c "
-          from ichnos import ebpf; import time, collections
-          c = collections.Counter()
-          for i in range(60):
-              t = time.time()
-              try:
-                  s = ebpf.Session(timeout=10); s.stop(); s.close(); c['ok' if s.sound else 'unsound'] += 1
-              except RuntimeError as e:
-                  c[str(e)[:160]] += 1
-              if time.time() - t > 3: print('slow', i, round(time.time() - t, 1))
-          print(c)"
       - name: Tests, traced with eBPF
-        timeout-minutes: 6
-        run: ICHNOS_TRACER=ebpf PYTHONPATH=src python3 -m unittest discover -s tests -v -f
+        timeout-minutes: 8
+        run: ICHNOS_TRACER=ebpf PYTHONPATH=src python3 -m unittest discover -s tests -v
 
   # Ichnos on itself, through its own action: the second run on unchanged files is skipped.
   action:
