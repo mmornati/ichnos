@@ -31,23 +31,6 @@ jobs:
         run: |
           command -v bpftrace >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq bpftrace; }
           bpftrace --version
-      - name: Debug
-        run: |
-          t() { name=$1; shift; if sudo env "$@" timeout -s INT 4 bpftrace -e "$PROG" >/tmp/o.log 2>&1; then echo "OK   $name"; else echo "FAIL $name: $(grep -m2 -i 'error' /tmp/o.log | cut -c1-200 | tr '\n' ' ')"; fi; }
-          PROG='tracepoint:syscalls:sys_enter_chdir { printf("%s\n", str(args->filename)); } interval:s:1 { exit(); }'; t str-direct X=1
-          PROG='tracepoint:syscalls:sys_enter_chdir { printf("%s\n", str(args->filename)); } interval:s:1 { exit(); }'; t str-direct-200 BPFTRACE_MAX_STRLEN=200
-          PROG='tracepoint:syscalls:sys_enter_chdir /strncmp(str(args->filename), "/.x/", 4) == 0/ { printf("hit\n"); } interval:s:1 { exit(); }'; t strncmp-pred X=1
-          PROG='tracepoint:syscalls:sys_enter_chdir /strncmp(str(args->filename), "/.x/", 4) == 0/ { printf("hit\n"); } interval:s:1 { exit(); }'; t strncmp-pred-200 BPFTRACE_MAX_STRLEN=200
-          PROG='tracepoint:syscalls:sys_enter_chdir { @s[tid] = args->filename; } tracepoint:syscalls:sys_exit_chdir /@s[tid]/ { printf("%d %s\n", args->ret, str(@s[tid])); delete(@s[tid]); } interval:s:1 { exit(); }'; t map-pointer X=1
-          PROG='tracepoint:syscalls:sys_enter_chdir { @s[tid] = args->filename; } tracepoint:syscalls:sys_exit_chdir /@s[tid]/ { printf("%d %s\n", args->ret, str(@s[tid])); delete(@s[tid]); } interval:s:1 { exit(); }'; t map-pointer-200 BPFTRACE_MAX_STRLEN=200
-          PROG='tracepoint:syscalls:sys_enter_chdir { @s[tid] = args->filename; } tracepoint:syscalls:sys_exit_chdir /@s[tid]/ { printf("%llu\t%d\t%d\tx\t%d\t%d\t%d\t%s\t%s\n", nsecs, pid, tid, args->ret, 1, 2, comm, str(@s[tid])); delete(@s[tid]); } interval:s:1 { exit(); }'; t full-row-200 BPFTRACE_MAX_STRLEN=200
-          PROG='tracepoint:syscalls:sys_enter_chdir { @s[tid] = args->filename; } tracepoint:syscalls:sys_exit_chdir /@s[tid]/ { printf("%llu\t%d\t%d\tx\t%d\t%d\t%d\t%s\t%s\n", nsecs, pid, tid, args->ret, 1, 2, comm, str(@s[tid])); delete(@s[tid]); } interval:s:1 { exit(); }'; t full-row X=1
-          PROG='tracepoint:syscalls:sys_enter_chdir { @s[tid] = args->filename; } tracepoint:syscalls:sys_exit_chdir /@s[tid]/ { printf("%llu\t%d\t%d\tx\t%d\t%d\t%d\t%s\t%s\n", nsecs, pid, tid, args->ret, 1, 2, comm, str(@s[tid])); delete(@s[tid]); } interval:s:1 { exit(); }'; t full-row-rb BPFTRACE_PERF_RB_PAGES=8192
-          PROG='tracepoint:syscalls:sys_enter_chdir { @s[tid] = args->filename; } tracepoint:syscalls:sys_exit_chdir /@s[tid]/ { printf("%llu\t%d\t%d\tx\t%d\t%d\t%d\t%s\t%s\n", nsecs, pid, tid, args->ret, 1, 2, comm, str(@s[tid])); delete(@s[tid]); } interval:s:1 { exit(); }'; t full-row-keys BPFTRACE_MAX_MAP_KEYS=65536
-          PYTHONPATH=src python3 -c "from ichnos import ebpf; open('/tmp/p.bt','w').write(ebpf.program('/.ichnos-x'))"
-          for env in X=1 BPFTRACE_MAX_STRLEN=200 BPFTRACE_PERF_RB_PAGES=8192 BPFTRACE_MAX_MAP_KEYS=65536; do
-            sudo env $env timeout -s INT 6 bpftrace /tmp/p.bt >/tmp/o.log 2>&1; echo "whole program, $env: rc=$? $(grep -m1 'ERROR' /tmp/o.log | cut -c1-160)"
-          done
       # Must say that eBPF is usable: the next step would otherwise quietly fall back to strace.
       - name: eBPF works on this runner
         run: PYTHONPATH=src python3 -m ichnos doctor | tee /dev/stderr | grep -q "eBPF usable.*yes"

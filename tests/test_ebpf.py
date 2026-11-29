@@ -59,7 +59,7 @@ class TestCalls(unittest.TestCase):
 
     def test_doubt_is_reported_not_guessed(self):
         long = "/r/" + "x" * 300
-        self.assertEqual(self.calls([event(1, 10, 10, "newfstatat", 0, ebpf.AT_FDCWD, 0, text=long[:ebpf.STRLEN - 1])]),
+        self.assertEqual(self.calls([event(1, 10, 10, "newfstatat", 0, ebpf.AT_FDCWD, 0, text=long[:ebpf.OLD_STRLEN - 1])]),
                          [None])  # a path cut short
         self.assertEqual(self.calls([event(1, 10, 10, "openat", 5, 9, RDONLY, text="a.txt")]), [None])  # unknown folder
         self.assertEqual(self.calls([event(1, 10, 10, "execve", 0)]), [None])  # no program announced

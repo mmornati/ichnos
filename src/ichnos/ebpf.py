@@ -26,7 +26,7 @@ from .strace import Call
 
 EVENTS = "/sys/kernel/tracing/events/syscalls"
 LOST = re.compile(r"[Ll]ost \d+ event")  # bpftrace saying that the trace has holes
-STRLEN = 200  # the longest string bpftrace 0.20 can carry
+OLD_STRLEN = 200  # the most bpftrace can carry before 0.21, where it has to be asked for
 AT_FDCWD = -100
 
 # tracepoint: (name the footprint rules know, path argument, first number, second number)
@@ -63,6 +63,15 @@ AT_NAMES = {"openat", "openat2", "newfstatat", "statx", "faccessat", "faccessat2
 F_DUPFD, F_DUPFD_CLOEXEC = 0, 1030
 
 
+def version() -> tuple[int, int]:
+    try:
+        text = subprocess.run(["bpftrace", "--version"], capture_output=True, text=True, timeout=10).stdout
+        found = re.search(r"v(\d+)\.(\d+)", text)
+        return (int(found.group(1)), int(found.group(2))) if found else (0, 0)
+    except (OSError, subprocess.TimeoutExpired):
+        return (0, 0)
+
+
 def tracepoints(events: str = EVENTS) -> set[str]:
     """The syscall tracepoints of this kernel. Their folder is often readable by root only."""
     try:
@@ -86,7 +95,7 @@ def program(mark: str, events: str = EVENTS) -> str:
     # bpftrace attaches its probes one after the other, in the order of the script or the reverse.
     # The same probe is therefore written first and last: once both answer, all the others do.
     ready = ('tracepoint:syscalls:sys_enter_chdir /strncmp(str(args->filename), "%s/ready", %d) == 0/ '
-             '{ printf("READY-%%s\\n"); }' % (mark, len(mark) + 6))
+             '{ printf("READY-%%s %%%%s\\n", str(args->filename)); }' % (mark, len(mark) + 6))
     out = [
         ready % "A",
         # A unit asks to be watched, and the session is told to end, through paths no one else uses.
@@ -171,7 +180,9 @@ class Session:
         self.trace = os.path.join(self.dir, "trace")
         script = os.path.join(self.dir, "program.bt")
         Path(script).write_text(program(self.mark))
-        env = ["BPFTRACE_MAX_STRLEN=%d" % STRLEN, "BPFTRACE_PERF_RB_PAGES=8192", "BPFTRACE_MAX_MAP_KEYS=65536"]
+        env = ["BPFTRACE_PERF_RB_PAGES=8192", "BPFTRACE_MAX_MAP_KEYS=65536"]
+        if version() < (0, 21):
+            env.append("BPFTRACE_MAX_STRLEN=%d" % OLD_STRLEN)  # the default was 64; later versions refuse 200
         self.err = open(os.path.join(self.dir, "stderr"), "w+")
         self.process = subprocess.Popen([*(_root() or []), "env", *env, "bpftrace", "-o", self.trace, script],
                                         stdout=subprocess.DEVNULL, stderr=self.err, stdin=subprocess.DEVNULL)
@@ -179,7 +190,9 @@ class Session:
         self.stopping = False
         deadline = time.time() + timeout
         # Each attempt also adds a line to bpftrace's output buffer, which is only written when full.
-        ping = self.mark + "/ready/" + "." * 120
+        # It is long on purpose: what comes back shows how long a path bpftrace carries whole.
+        ping = self.mark + "/ready/" + "." * 3000
+        self.strlen = 0
         while True:
             for _ in range(64):
                 try:
@@ -190,6 +203,8 @@ class Session:
                 with open(self.trace, errors="replace") as f:
                     text = f.read(1 << 16)
                 if "READY-A" in text and "READY-B" in text:
+                    echoed = [len(line) - len("READY-A ") for line in text.splitlines() if line.startswith("READY-")]
+                    self.strlen = max(echoed) + 1  # a path this long or longer was cut short
                     break
             except OSError:
                 pass
@@ -232,7 +247,7 @@ class Session:
         """The footprint of each unit (index -> working directory) that was traced without doubt."""
         if not self.sound:
             return {}
-        return footprints(self.trace, self.mark, units, root, snapshot, strict_stat, jobs, self.dir)
+        return footprints(self.trace, self.mark, units, root, snapshot, strict_stat, jobs, self.dir, self.strlen)
 
 
 def _fields(line: str) -> tuple | None:
@@ -330,7 +345,7 @@ def _build(unit: int):
         return unit, None
     events.sort()
     builder = Builder(_work["root"], _work["units"][unit], _work["strict_stat"])
-    for call in calls(events, _work["units"][unit]):
+    for call in calls(events, _work["units"][unit], _work["strlen"]):
         if call is None:
             return unit, None
         builder.feed(call)
@@ -338,7 +353,7 @@ def _build(unit: int):
 
 
 def footprints(trace: str, mark: str, units: dict[int, str], root: str, snapshot, strict_stat: bool = False,
-               jobs: int = 0, scratch: str | None = None):
+               jobs: int = 0, scratch: str | None = None, strlen: int = OLD_STRLEN):
     """Reads a session's trace on every processor: first sorted out per unit, then one unit at a time."""
     import multiprocessing
 
@@ -353,7 +368,7 @@ def footprints(trace: str, mark: str, units: dict[int, str], root: str, snapshot
     step = max(size // jobs + 1, 1 << 20)
     parts = [(n, start, min(start + step, size)) for n, start in enumerate(range(0, size, step))]
     _work.update(trace=trace, owner=owner, folder=folder, parts=len(parts), root=root, units=units,
-                 snapshot=snapshot, strict_stat=strict_stat)
+                 snapshot=snapshot, strict_stat=strict_stat, strlen=strlen)
     try:
         with multiprocessing.get_context("fork").Pool(jobs) as pool:
             if sum(pool.map(_route, parts)):
@@ -381,7 +396,7 @@ def _result(ret: int) -> str:
     return str(ret) if ret >= 0 else f"-1 {errno.errorcode.get(-ret, 'E' + str(-ret))}"
 
 
-def calls(events: list[tuple], cwd: str) -> Iterator[Call | None]:
+def calls(events: list[tuple], cwd: str, strlen: int = OLD_STRLEN) -> Iterator[Call | None]:
     """Turns the events of one unit into calls written the way strace writes them.
 
     Yields None for something that cannot be told for sure: the unit must then not be remembered.
@@ -439,7 +454,7 @@ def calls(events: list[tuple], cwd: str) -> Iterator[Call | None]:
             yield Call(tid, comm, name, [fd(a), "NULL", fd(b)], _result(ret))
             continue
         # The rest take a path.
-        if len(text.encode("utf-8", "surrogateescape")) >= STRLEN - 1:
+        if len(text.encode("utf-8", "surrogateescape")) >= strlen - 1:
             yield None  # cut short by bpftrace
             continue
         if text == "":
