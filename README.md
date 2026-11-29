@@ -6,8 +6,10 @@ Ichnos skips a CI command when nothing it read last time has changed. Nobody wri
 path filter: Ichnos watches which files a command opens, lists and looks for, and remembers that
 set next to the passing result.
 
-Status: early prototype, validated on two repositories in a container.
-See [the design](docs/design.md) and [what was measured](docs/findings.md).
+Status: early prototype. The safest mode is in service on four repositories; tracing is shown
+to be correct on a real project, not yet a time saver everywhere.
+
+**[Website](https://mmornati.github.io/ichnos/)** · **[Video, 80 seconds](https://mmornati.github.io/ichnos/videos/ichnos-explained/)** · **[Getting started](docs/getting-started.md)** · [How it works](docs/design.md) · [What was measured](docs/findings.md)
 
 ```bash
 ichnos run --id unit-tests -- python -m unittest discover tests

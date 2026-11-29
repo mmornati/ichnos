@@ -148,9 +148,29 @@ Elapsed time of the whole suite after that, in the order the runs were made:
 Plain runs range from 151 to 269 s on this machine, more than the difference being measured.
 Fastest against fastest, eBPF is at 1.2× plain. A quieter machine is needed to say more.
 
+### On GitHub's runners
+
+The whole suite of `ai-running-coach` (1,140 classes, 4 at a time) on three hosted runners
+(4 processors, Linux 7.0, `bpftrace` 0.25), each running it plain, with eBPF and with `strace`,
+in a different order:
+
+| Runner | Plain | eBPF | `strace` | Second run, everything skipped |
+|---|---|---|---|---|
+| 1 | 461 s | 586 s, 1.27× | 823 s, 1.79× | 2 s |
+| 2 | 631 s | 840 s, 1.33× | 1,237 s, 1.96× | 3 s |
+| 3 | 445 s | 573 s, 1.29× | 853 s, 1.92× | 2 s |
+
+- **eBPF costs 1.3×, `strace` 1.8× to 2×.** Under eBPF the tests take 13% to 20% longer, and
+  reading the trace afterwards adds 48 to 75 s.
+- **Deciding to skip 1,140 classes takes 2 to 3 seconds.**
+- **Same footprints.** 1,136 of the 1,137 classes both tracers remembered have the same
+  footprint; the other one is the class described above, where eBPF is right.
+- **eBPF refused 3 classes** because they use io_uring, whose file accesses are not syscalls.
+  `strace` remembered them without noticing: a blind spot of `strace` found on a real project.
+
 On a GitHub-hosted runner (4 processors, Linux 7.0, `bpftrace` 0.25): a session starts in 0.8 s
 and stops in 0.3 s, all four processors are seen, and the 67 tests of Ichnos pass under eBPF.
-No real project has been traced there with eBPF yet.
+
 
 ## How much it saves
 
