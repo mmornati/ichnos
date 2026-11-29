@@ -195,7 +195,8 @@ class Session:
                 pass
             if self.process.poll() is not None or time.time() > deadline:
                 self.process.kill()
-                raise RuntimeError("bpftrace did not start: " + self._stderr()[-500:])
+                errors = [line for line in self._stderr().splitlines() if "ERROR" in line or "rror:" in line]
+                raise RuntimeError("bpftrace did not start: " + " ".join(errors or ["no answer in time"])[-500:])
             time.sleep(0.01)
 
     def _stderr(self) -> str:
