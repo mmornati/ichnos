@@ -127,6 +127,17 @@ class TestProgram(unittest.TestCase):
             self.assertNotIn("sys_enter", text)
             self.assertNotIn("tracepoint:syscalls", text)
 
+    def test_looks_under_system_folders_are_left_out_unless_the_repository_is_there(self):
+        self.assertIn("/usr/", ebpf.quiet("/home/me/project"))
+        self.assertNotIn("/opt/", ebpf.quiet("/opt/project"))
+        self.assertEqual(ebpf.quiet(None), ())
+        text = ebpf.program(MARK, ebpf.ARCH["x86_64"], ebpf.quiet("/home/me/project"))
+        usr = "($w & %d) != %d" % ((1 << 40) - 1, int.from_bytes(b"/usr/", "little"))
+        looks = [l for l in text.splitlines() if usr in l]
+        self.assertEqual(len(looks), 2)  # stat and friends, with the path first or second
+        opens = [l for l in text.splitlines() if "== 257" in l]  # openat is always reported
+        self.assertTrue(opens and all("$w" not in l for l in opens))
+
     def test_a_line_is_named_after_its_syscall_and_keeps_the_arguments_that_matter(self):
         calls = (ebpf.arch() or ebpf.ARCH["x86_64"])["calls"]
         ebpf._by_number.clear()

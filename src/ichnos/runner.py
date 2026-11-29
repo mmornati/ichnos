@@ -152,9 +152,9 @@ def run_units(units: list[Unit], root: Path, store: Store, snapshot: Snapshot, *
     if reasons:
         try:
             try:
-                session = ebpf.Session()
+                session = ebpf.Session(root=str(root))
             except RuntimeError:
-                session = ebpf.Session()  # bpftrace sometimes fails to start: once more
+                session = ebpf.Session(root=str(root))  # bpftrace sometimes fails to start: once more
         except (OSError, RuntimeError) as error:
             if os.environ.get("ICHNOS_TRACER") == "ebpf":
                 raise SystemExit(f"ichnos: ICHNOS_TRACER=ebpf was asked for, but {error}")
