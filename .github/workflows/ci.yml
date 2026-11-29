@@ -25,8 +25,21 @@ jobs:
       # Fails if a hosted runner cannot trace: the integration tests would otherwise be skipped.
       - name: Tracing works on this runner
         run: PYTHONPATH=src python3 -m ichnos doctor
-      - name: Tests
-        run: PYTHONPATH=src python3 -m unittest discover -s tests -v
+      - name: Tests, traced with strace
+        run: ICHNOS_TRACER=strace PYTHONPATH=src python3 -m unittest discover -s tests -v
+      - name: Install bpftrace
+        run: |
+          command -v bpftrace >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq bpftrace; }
+          bpftrace --version
+      # Must say that eBPF is usable: the next step would otherwise quietly fall back to strace.
+      - name: eBPF works on this runner
+        run: PYTHONPATH=src python3 -m ichnos doctor | tee /dev/stderr | grep -q "eBPF usable.*yes"
+      # Says which processors were seen: per-syscall tracepoints only report one of them here.
+      - name: eBPF sees every processor
+        run: PYTHONPATH=src python3 validation/ebpf_probe.py
+      - name: Tests, traced with eBPF
+        timeout-minutes: 8
+        run: ICHNOS_TRACER=ebpf PYTHONPATH=src python3 -m unittest discover -s tests -v
 
   # Ichnos on itself, through its own action: the second run on unchanged files is skipped.
   action:

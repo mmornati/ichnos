@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import __version__, strace
 from .footprint import Footprint
-from .runner import Outcome, run_unit
+from .runner import Outcome, run_unit, run_units, tracer
 from .snapshot import Snapshot, git_root
 from .store import Store, Unit
 
@@ -56,7 +56,7 @@ def _say(outcome: Outcome) -> str:
     if outcome.status == "hit":
         return f"ichnos: skipped {outcome.id}: nothing it read has changed (saves {outcome.saved:.1f}s)"
     text = {"pass": "passed and remembered", "fail": f"failed (exit {outcome.code})",
-            "untraced": "passed, not remembered: tracing is unavailable here",
+            "untraced": "passed, not remembered: it could not be traced for sure",
             "impure": "passed, not remembered",
             "probation": "passed, not remembered yet",
             "flaky": "passed, not remembered: flaky"}[outcome.status]
@@ -71,8 +71,11 @@ def cmd_run(args) -> int:
     root, store = _setup(args)
     unit = Unit(args.id or " ".join(args.command), args.command, args.key + WHOLE * args.whole_tree, args.input,
                 args.portable)
-    outcome = run_unit(unit, root, store, Snapshot.worktree(root), skip=not args.no_skip,
-                       strict_stat=args.strict_stat, whole_tree=args.whole_tree)
+    if args.whole_tree:
+        outcome = run_unit(unit, root, store, Snapshot.worktree(root), skip=not args.no_skip, whole_tree=True)
+    else:
+        outcome = run_units([unit], root, store, Snapshot.worktree(root), skip=not args.no_skip,
+                            strict_stat=args.strict_stat)[0]
     print(_say(outcome), file=sys.stderr)
     return outcome.code
 
@@ -123,16 +126,12 @@ def cmd_batch(args) -> int:
     snapshot = Snapshot.worktree(root)
     jobs = args.jobs or os.cpu_count() or 1
 
-    def one(unit: Unit) -> Outcome:
-        return run_unit(unit, root, store, snapshot, skip=not args.no_skip, strict_stat=args.strict_stat,
-                        quiet=not args.verbose)
+    def say(outcome: Outcome) -> None:
+        if outcome.status != "hit" or args.verbose:
+            print(_say(outcome), file=sys.stderr)
 
-    outcomes = []
-    with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
-        for outcome in pool.map(one, units):
-            outcomes.append(outcome)
-            if outcome.status != "hit" or args.verbose:
-                print(_say(outcome), file=sys.stderr)
+    outcomes = run_units(units, root, store, snapshot, skip=not args.no_skip, strict_stat=args.strict_stat,
+                         quiet=not args.verbose, jobs=jobs, report=say)
     count = lambda s: sum(o.status == s for o in outcomes)
     saved = sum(o.saved for o in outcomes)
     print(f"ichnos: {len(outcomes)} units: {count('hit')} skipped, {count('pass')} passed, {count('fail')} failed, "
@@ -215,12 +214,18 @@ def cmd_memo(args) -> int:
 
 
 def cmd_doctor(_args) -> int:
+    from . import ebpf
+
     caps = strace.capabilities()
     print(f"ichnos {__version__}")
-    print(f"strace usable: {'yes' if caps['available'] else 'NO: commands will run but nothing will be remembered'}")
-    print(f"low-overhead mode (seccomp): {'yes' if caps['seccomp'] else 'no'}")
-    print(f"process names (copy tools are recognised): {'yes' if caps['comm'] else 'no'}")
-    return 0 if caps["available"] else 1
+    usable, why = ebpf.works()
+    print(f"eBPF usable (bpftrace as root): {'yes' if usable else 'no: ' + why}")
+    print(f"strace usable: {'yes' if caps['available'] else 'no'}")
+    print(f"  low-overhead mode (seccomp): {'yes' if caps['seccomp'] else 'no'}")
+    print(f"  process names (copy tools are recognised): {'yes' if caps['comm'] else 'no'}")
+    chosen = tracer()
+    print(f"tracer in use: {chosen if chosen != 'none' else 'NONE: commands will run but nothing will be remembered'}")
+    return 0 if chosen != "none" else 1
 
 
 def main(argv: list[str] | None = None) -> int:

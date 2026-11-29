@@ -13,11 +13,18 @@ See [the design](docs/design.md) and [what was measured](docs/findings.md).
 ichnos run --id unit-tests -- python -m unittest discover tests
 ```
 
-The first run executes the command under `strace` and records its footprint. Later runs execute it
+The first run traces the command and records its footprint. Later runs execute it
 again only if a file in that footprint changed, a folder it listed gained or lost an entry, or a
 file it looked for and did not find now exists.
 
-Tracing needs Linux with `strace`. Elsewhere the command simply runs.
+Tracing needs Linux, and one of two tracers:
+
+- **eBPF**, through `bpftrace`, when Ichnos is root or `sudo` asks for no password. It adds almost
+  nothing to the run time. GitHub's hosted runners have both.
+- **`strace`** otherwise. It needs no privilege but roughly doubles the run time.
+
+`ichnos doctor` says which one is used. `ICHNOS_TRACER=strace` or `ICHNOS_TRACER=ebpf` forces one.
+Without either, and on macOS, the command simply runs and is never skipped.
 
 ## A whole test suite
 
@@ -49,7 +56,7 @@ steps:
         ichnos run --id tests -- pytest
 ```
 
-The action installs `strace`, fetches what earlier runs remembered, runs the script and publishes
+The action installs `strace` if it is missing, fetches what earlier runs remembered, runs the script and publishes
 what this run learned. A run on `main` right after a merge then skips whatever the pull request
 already ran on the same files.
 
