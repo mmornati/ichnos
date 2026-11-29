@@ -50,11 +50,26 @@ ARCH = {
                   "close_range": 436, "openat2": 437, "faccessat2": 439},
     },
 }
-PATH_FIRST = ("open", "stat", "lstat", "access", "readlink", "chdir", "execve", "chroot")
-PATH_SECOND = ("openat", "openat2", "newfstatat", "statx", "faccessat", "faccessat2", "readlinkat", "execveat")
+# Calls that only look at a path are told apart: most of them can be left out (see QUIET).
+LOOK_FIRST = ("stat", "lstat", "access", "readlink")
+PATH_FIRST = ("open", "chdir", "execve", "chroot")
+LOOK_SECOND = ("newfstatat", "statx", "faccessat", "faccessat2", "readlinkat")
+PATH_SECOND = ("openat", "openat2", "execveat")
 NO_PATH = ("fchdir", "getdents", "getdents64", "sendfile", "copy_file_range", "close", "close_range", "dup",
            "dup2", "dup3", "fcntl", "io_uring_setup")
-AT_NAMES = set(PATH_SECOND)
+AT_NAMES = set(PATH_SECOND) | set(LOOK_SECOND)
+# Half of what a Python program does is look for modules under these, which says nothing about
+# the repository. Looks under them are not reported, unless the repository is there itself. The
+# one case where they would matter, a file of the repository copied there, is checked afterwards.
+QUIET = ("/usr/", "/lib/", "/lib64/", "/bin/", "/sbin/", "/etc/", "/opt/", "/proc/", "/sys/", "/dev/", "/snap/", "/nix/")
+assert all(len(prefix) <= 8 for prefix in QUIET)  # they are compared as one 64-bit number
+
+
+def quiet(root: str | None) -> tuple[str, ...]:
+    if root is None:
+        return ()
+    return tuple(prefix for prefix in QUIET if not (os.path.normpath(root) + "/").startswith(prefix))
+
 # What cannot be followed: a unit that does one of these is not remembered.
 BLIND = {"io_uring_setup": "io_uring, whose file accesses are not syscalls",
          "chroot": "chroot, after which paths mean something else",
@@ -76,7 +91,7 @@ def version() -> tuple[int, int]:
         return (0, 0)
 
 
-def program(mark: str, machine: dict | None = None) -> str:
+def program(mark: str, machine: dict | None = None, silent: tuple[str, ...] = ()) -> str:
     """The bpftrace script.
 
     Everything is read when a syscall returns, from the raw tracepoint that covers all of them:
@@ -99,10 +114,26 @@ def program(mark: str, machine: dict | None = None) -> str:
         return ("rawtracepoint:sys_exit /%s == %d && strncmp(str(uptr(%s)), \"%s\", %d) == 0/ { %s }"
                 % (nr, calls["chdir"], arg[0], text, len(text), body))
 
-    def group(names: tuple[str, ...], text: str) -> str:
-        wanted = " || ".join(f"{nr} == {calls[name]}" for name in names if name in calls)
-        return ("rawtracepoint:sys_exit /@p[tid] && (%s)/ { printf(%s); }"
-                % (wanted, row.format(name="%d", numbers=f"{nr}, {numbers}", text=text)))
+    def among(names: tuple[str, ...]) -> str:
+        return " || ".join(f"{nr} == {calls[name]}" for name in names if name in calls)
+
+    def group(wanted: str, pointer: str, unless: tuple[str, ...] = ()) -> str:
+        line = "printf(%s);" % row.format(name="%d", numbers=f"{nr}, {numbers}", text=f"str(uptr({pointer}))")
+        if unless:
+            # The first eight bytes of the path are compared as one number: a second copy of the
+            # whole path does not fit in the little memory a probe has before bpftrace 0.21.
+            def differs(prefix: str) -> str:
+                raw = prefix.encode()
+                return "($w & %d) != %d" % ((1 << 8 * len(raw)) - 1, int.from_bytes(raw, "little"))
+            line = "$w = *uptr((uint64 *)%s); if (%s) { %s }" % (pointer, " && ".join(map(differs, unless)), line)
+        return "rawtracepoint:sys_exit /@p[tid] && (%s)/ { %s }" % (wanted, line)
+
+    # Calls that change nothing Ichnos keeps track of are not reported: the end of a folder's
+    # listing, and the fcntl commands that neither copy a descriptor nor mark it close-on-exec.
+    plain_calls = [f"{nr} == {calls[name]}" for name in NO_PATH if name in calls and name not in ("fcntl", "getdents", "getdents64")]
+    plain_calls += [f"(({nr} == {calls[name]}) && (int64)arg1 != 0)" for name in ("getdents", "getdents64") if name in calls]
+    plain_calls.append("(%s == %d && ((int32)%s == %d || (int32)%s == %d || (int32)%s == %d))"
+                       % (nr, calls["fcntl"], arg[1], F_DUPFD, arg[1], F_SETFD, arg[1], F_DUPFD_CLOEXEC))
 
     # Before bpftrace 0.21 probes are attached in the reverse order of the script. The same probe
     # is therefore written first and last: once both answer, all the others do.
@@ -119,9 +150,12 @@ def program(mark: str, machine: dict | None = None) -> str:
         # of it is used. One that could not be started is named by the call that failed.
         "rawtracepoint:sched_process_exec /@p[tid]/ { printf("
         + row.format(name="exec", numbers=plain, text="str(((struct linux_binprm *)arg2)->filename)") + "); }",
-        group(PATH_FIRST, f"str(uptr({arg[0]}))"),
-        group(PATH_SECOND, f"str(uptr({arg[1]}))"),
-        group(NO_PATH, '""'),
+        group(among(PATH_FIRST), arg[0]),
+        *([group(among(LOOK_FIRST), arg[0], silent)] if among(LOOK_FIRST) else []),
+        group(among(PATH_SECOND), arg[1]),
+        group(among(LOOK_SECOND), arg[1], silent),
+        "rawtracepoint:sys_exit /@p[tid] && (%s)/ { printf(%s); }"
+        % (" || ".join(plain_calls), row.format(name="%d", numbers=f"{nr}, {numbers}", text='""')),
         "rawtracepoint:sys_exit /@p[tid] && %s/ { printf(%s); }"
         % (machine["compat"].format(r=regs), row.format(name="compat", numbers=plain, text='""')),
         ready % "B",
@@ -168,12 +202,13 @@ def works() -> tuple[bool, str]:
 class Session:
     """A running bpftrace, and the file it writes."""
 
-    def __init__(self, timeout: float = 20.0):
+    def __init__(self, timeout: float = 20.0, root: str | None = None):
         self.mark = "/.ichnos-" + os.urandom(8).hex()
         self.dir = tempfile.mkdtemp(prefix="ichnos-ebpf-")
         self.trace = os.path.join(self.dir, "trace")
         script = os.path.join(self.dir, "program.bt")
-        Path(script).write_text(program(self.mark))
+        self.silent = quiet(root)
+        Path(script).write_text(program(self.mark, silent=self.silent))
         env = ["BPFTRACE_PERF_RB_PAGES=8192", "BPFTRACE_MAX_MAP_KEYS=65536"]
         if version() < (0, 21):
             env.append("BPFTRACE_MAX_STRLEN=%d" % OLD_STRLEN)  # the default was 64; later versions refuse 200
@@ -278,7 +313,8 @@ class Session:
         """For each unit (index -> working directory): its footprint, or why it cannot be trusted."""
         if not self.sound:
             return {unit: "the tracer lost events or stopped early" for unit in units}
-        return footprints(self.trace, self.mark, units, root, snapshot, strict_stat, jobs, self.dir, self.strlen)
+        return footprints(self.trace, self.mark, units, root, snapshot, strict_stat, jobs, self.dir, self.strlen,
+                          self.silent)
 
 
 def _fields(line: str) -> tuple | None:
@@ -409,11 +445,15 @@ def _build(unit: int):
         if isinstance(call, str):
             return unit, call
         builder.feed(call)
+    # Looks under some folders were not reported. That is only right if no copy went there.
+    for copy in (*builder.file_alias, *builder.dir_alias):
+        if copy.startswith(_work["silent"]) and _work["silent"]:
+            return unit, f"a file of the repository was copied under {copy}, where looks are not traced"
     return unit, builder.build(_work["snapshot"], lexists(_work["root"])).to_json()
 
 
 def footprints(trace: str, mark: str, units: dict[int, str], root: str, snapshot, strict_stat: bool = False,
-               jobs: int = 0, scratch: str | None = None, strlen: int = OLD_STRLEN):
+               jobs: int = 0, scratch: str | None = None, strlen: int = OLD_STRLEN, silent: tuple[str, ...] = ()):
     """Reads a session's trace on every processor: first sorted out per unit, then one unit at a time."""
     import multiprocessing
 
@@ -428,7 +468,7 @@ def footprints(trace: str, mark: str, units: dict[int, str], root: str, snapshot
     step = max(size // jobs + 1, 1 << 20)
     parts = [(n, start, min(start + step, size)) for n, start in enumerate(range(0, size, step))]
     _work.update(trace=trace, owner=owner, folder=folder, parts=len(parts), root=root, units=units,
-                 snapshot=snapshot, strict_stat=strict_stat, strlen=strlen)
+                 snapshot=snapshot, strict_stat=strict_stat, strlen=strlen, silent=silent)
     try:
         with multiprocessing.get_context("fork").Pool(jobs) as pool:
             if sum(pool.map(_route, parts)):
