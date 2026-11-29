@@ -52,7 +52,8 @@ follows its merge. Three ways to use it, from safest to most ambitious:
   validated for correctness, not yet for saving waiting time.
 - Vocabulary: footprint (what a command read), unit (one thing that can be skipped), memory
   (the remembered results), tracer.
-- Undecided: a release version and a stable action tag. The examples pin a commit.
+- Versions: `v0.1.0` is the first release. The tag `v0` follows the latest 0.x and is what the
+  examples use. The interface is not stable before 1.0.
 
 ## Brand Commitments
 

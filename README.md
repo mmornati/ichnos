@@ -6,7 +6,7 @@ Ichnos skips a CI command when nothing it read last time has changed. Nobody wri
 path filter: Ichnos watches which files a command opens, lists and looks for, and remembers that
 set next to the passing result.
 
-Status: early prototype. The safest mode is in service on four repositories; tracing is shown
+Status: early prototype, version 0.1.0. The safest mode is in service on four repositories; tracing is shown
 to be correct on a real project, not yet a time saver everywhere.
 
 **[Website](https://mmornati.github.io/ichnos/)** · **[Video, 80 seconds](https://mmornati.github.io/ichnos/videos/ichnos-explained/)** · **[Getting started](docs/getting-started.md)** · [How it works](docs/design.md) · [What was measured](docs/findings.md)
@@ -50,7 +50,7 @@ permissions:
 
 steps:
   - uses: actions/checkout@v7
-  - uses: mmornati/ichnos@main
+  - uses: mmornati/ichnos@v0
     with:
       signing-key: ${{ secrets.ICHNOS_SIGNING_KEY }}
       run: |
@@ -74,7 +74,7 @@ traced command. For those, Ichnos can still remember that *these exact files* al
 
 ```yaml
 - id: ichnos
-  uses: mmornati/ichnos@main
+  uses: mmornati/ichnos@v0
   with:
     seen: e2e
 - if: steps.ichnos.outputs.seen != 'true'
@@ -84,7 +84,7 @@ traced command. For those, Ichnos can still remember that *these exact files* al
 and, in a job that runs once the others have passed:
 
 ```yaml
-- uses: mmornati/ichnos@main
+- uses: mmornati/ichnos@v0
   with:
     remember: e2e
 ```
@@ -108,7 +108,7 @@ steps:
   - uses: actions/checkout@v7
   - id: ichnos
     if: github.event_name == 'push'
-    uses: mmornati/ichnos@main
+    uses: mmornati/ichnos@v0
     with:
       passed-in-pull-request: |
         Unit tests
@@ -119,3 +119,8 @@ steps:
 
 Nothing is written anywhere, so there is no record to forge: this is the safest mode, and the one
 to start with. A job that was skipped on the pull request does not count as passed.
+
+## Versions
+
+`mmornati/ichnos@v0` follows the latest 0.x release; `@v0.1.0` stays on one. Options and the
+format of what is remembered may still change before 1.0. See [the changelog](CHANGELOG.md).

@@ -282,7 +282,7 @@ function sStart(t, d, cues) {
   const px = 80, py = 170, pw = 640, ph = 330;
   panel(px, py, pw, ph, { r: 3, fill: C.term, stroke: false, alpha: seg(t, 0.3, 0.8) });
   const rows = [
-    ["- id: ichnos", C.termInk], ["  uses: mmornati/ichnos@main", C.termInk], ["  with:", C.termInk],
+    ["- id: ichnos", C.termInk], ["  uses: mmornati/ichnos@v0", C.termInk], ["  with:", C.termInk],
     ["    passed-in-pull-request: |", "#e8a48e"], ["      Unit tests", "#a9cfc9"], ["      End-to-end", "#a9cfc9"],
     ["- if: steps.ichnos.outputs.seen != 'true'", C.termInk], ["  run: pnpm test", C.termInk],
   ];

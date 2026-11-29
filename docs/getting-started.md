@@ -34,7 +34,7 @@ jobs:
         if: github.event_name == 'push'
       - id: ichnos
         if: github.event_name == 'push'
-        uses: mmornati/ichnos@main
+        uses: mmornati/ichnos@v0
         with:
           passed-in-pull-request: |
             test
@@ -51,8 +51,9 @@ jobs:
 Name the jobs as GitHub shows them in the pull request's checks. A name also stands for its
 matrix: `test` covers `test (3.12)` and `test (3.13)`, and all of them must have succeeded.
 
-!!! warning "Pin a commit"
-    There is no release yet. Replace `@main` with a commit of Ichnos you have read.
+!!! note "Which version"
+    `@v0` follows the latest 0.x release. Use `@v0.1.0`, or a commit you have read, to stay on
+    exactly one version. Ichnos is at version 0: options may still change between 0.x releases.
 
 ## Three things to decide
 
@@ -92,7 +93,7 @@ ichnos: to run: on pull request #76 these did not run and pass: Unit tests
 On a machine of your own:
 
 ```bash
-pip install git+https://github.com/mmornati/ichnos
+pip install git+https://github.com/mmornati/ichnos@v0.1.0
 ichnos doctor
 ichnos run --id tests -- python -m unittest discover tests
 ```
