@@ -1,32 +1,35 @@
 #!/usr/bin/env python3
-"""Starts a few eBPF sessions around a small command and prints what happened. For debugging."""
+"""Starts an eBPF session and prints what it reports about a few ways of asking. For debugging."""
+import os
 import subprocess
-import sys
 import time
 
 from ichnos import ebpf
 
-for i in range(int(sys.argv[1]) if len(sys.argv) > 1 else 6):
-    t = time.time()
-    session = ebpf.Session()
-    started = time.time() - t
-    subprocess.run(session.wrap(0, ["cat", "/etc/hostname"]), stdout=subprocess.DEVNULL)
-    early = session.process.poll()
-    t = time.time()
-    session.stop()
-    stopped = time.time() - t
-    noise = ("WARNING", "~~", "tracepoint:")
-    said = [line for line in session._stderr().splitlines() if line.strip() and not any(n in line for n in noise)]
-    events = sum(1 for line in open(session.trace, errors="replace") if not line.startswith("READY-"))
-    print(f"start {started:.2f}s stop {stopped:.2f}s sound={session.sound} exited-before-stop={early} "
-          f"exit-code={session.process.returncode} strlen={session.strlen} events={events} stderr={said[-3:]}")
-    if i == 0:
-        last = None
-        for line in open(session.trace, errors="replace"):
-            short = line.rstrip()[:90]
-            if short != last:
-                print("   ", short)
-            last = short
-        print("    stderr:", [line for line in session._stderr().splitlines() if "discarded" not in line and "~~" not in line and not line.startswith("tracepoint")][:8])
-        print("    wrap:", session.wrap(0, ["cat"])[:3])
-    session.close()
+session = ebpf.Session()
+print("version", ebpf.version(), "strlen", session.strlen)
+for line in open(os.path.join(session.dir, "program.bt")):
+    if "sys_enter_chdir" in line:
+        print("  probe:", line.strip()[:230])
+subprocess.run(session.wrap(0, ["cat", "/etc/hostname"]), stdout=subprocess.DEVNULL)
+try:
+    os.chdir(session.mark + "/unit/5")
+except OSError:
+    pass
+os.stat("/etc/hostname")
+subprocess.run(["sh", "-c", f"cd {session.mark}/unit/6 2>/dev/null; cat /etc/hostname"], stdout=subprocess.DEVNULL)
+subprocess.run(["sh", "-c", f"cd {session.mark}/unit/8"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+subprocess.run(["strace", "-f", "-e", "trace=chdir,stat,newfstatat", "-o", "/tmp/sh.strace", "sh", "-c",
+                f"cd {session.mark}/unit/9 2>/dev/null; true"])
+print("  strace of sh:", [l.strip()[:120] for l in open("/tmp/sh.strace")][:6])
+time.sleep(2)
+subprocess.run(session.wrap(7, ["cat", "/etc/hostname"]), stdout=subprocess.DEVNULL)
+session.stop()
+count = {}
+for line in open(session.trace, errors="replace"):
+    if not line.startswith("READY-") and line.strip():
+        parts = line.split("\t")
+        key = (parts[3], parts[7], parts[8].strip()[-12:] if parts[3] == "mark" else "")
+        count[key] = count.get(key, 0) + 1
+print("  events:", count)
+print("  sound", session.sound, "sh is", os.path.realpath("/bin/sh"))
