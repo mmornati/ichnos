@@ -105,7 +105,10 @@ def string(arg: str) -> str | None:
     """Decodes a quoted strace string. None if it is not one, or was cut short by strace."""
     if not arg.startswith('"') or not arg.endswith('"') or len(arg) < 2:
         return None
-    body, out, i = arg[1:-1], bytearray(), 0
+    body = arg[1:-1]
+    if "\\" not in body:
+        return body  # nothing to decode: by far the most common case
+    out, i = bytearray(), 0
     while i < len(body):
         c = body[i]
         if c != "\\":

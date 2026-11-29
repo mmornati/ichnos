@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from dataclasses import dataclass
@@ -171,11 +172,21 @@ def run_units(units: list[Unit], root: Path, store: Store, snapshot: Snapshot, *
                                   stderr=out).returncode
             return index, code, time.time() - start
 
+        clock = [time.time()]
+
+        def lap(what: str) -> None:
+            if os.environ.get("ICHNOS_TIMINGS"):  # where the time of a run goes, for tuning
+                print(f"ichnos: {what} took {time.time() - clock[0]:.1f}s", file=sys.stderr)
+            clock[0] = time.time()
+
         try:
             ran = each(one, sorted(reasons))
+            lap("running the units")
             session.stop()
+            lap("stopping the tracer")
             footprints = session.footprints({index: str(cwd) for index in reasons}, str(root), snapshot,
                                             strict_stat, jobs)
+            lap("reading the trace")
         finally:
             session.close()
         for index, code, seconds in ran:
@@ -184,4 +195,5 @@ def run_units(units: list[Unit], root: Path, store: Store, snapshot: Snapshot, *
             outcomes[index] = conclude(units[index], root, store, snapshot, code, seconds,
                                        None if doubt else traced, [traced] if doubt else reasons[index], source)
             report(outcomes[index])
+        lap("remembering the results")
     return [outcomes[index] for index in range(len(units))]

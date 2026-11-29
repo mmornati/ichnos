@@ -111,6 +111,10 @@ class Builder:
         self.copied_from: dict[str, set[int]] = {}  # repository dir -> pids that copied out of it
         self.last_read: dict[tuple[int, str], int] = {}  # (pid, absolute path) -> access index
         self.open_reads: dict[int, list[tuple[str, int]]] = {}  # pid -> regular files it opened to read
+        # Programs look at the same paths over and over. What a path stands for, and the looks
+        # already recorded, are remembered until a new copy changes what paths stand for.
+        self._stands_for: dict[str, list[str]] = {}
+        self._looked: set[tuple[str, str]] = set()
 
     # -- paths -------------------------------------------------------------
     def _cwd(self, pid: int) -> list[str]:
@@ -151,12 +155,20 @@ class Builder:
 
     def _relative(self, path: str) -> list[str]:
         """Repository paths an absolute path stands for: itself, or the originals of a copy."""
+        known = self._stands_for.get(path)
+        if known is None:
+            known = self._stands_for[path] = self._resolve(path)
+        return known
+
+    def _resolve(self, path: str) -> list[str]:
         if path == self.root:
             return [""]
         if path.startswith(self.root + "/"):
             return [path[len(self.root) + 1:]]
         if path in self.file_alias:
             return [self.file_alias[path]]
+        if not self.dir_alias:
+            return []
         rest: list[str] = []
         current = path
         while True:
@@ -177,6 +189,8 @@ class Builder:
             return
         origin = sources[0]
         self.file_alias[dst] = origin
+        self._stands_for.clear()
+        self._looked.clear()
         if index is None:
             index = self.last_read.get((pid, src))
         if index is not None:
@@ -274,10 +288,11 @@ class Builder:
                 self._record("absent", path, pid)
             return
         if name in STAT_CALLS:
-            if call.ok:
-                self._record("stat", path, pid)
-            elif call.missing:
-                self._record("absent", path, pid)
+            kind = "stat" if call.ok else "absent" if call.missing else None
+            # Who looked does not matter for a look, so one record per path is enough.
+            if kind and (kind, path) not in self._looked:
+                self._looked.add((kind, path))
+                self._record(kind, path, pid)
 
     def mark_forking(self, call_name: str, pid: int) -> None:
         if call_name in FORKS and pid not in self.forking:
