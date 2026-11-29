@@ -46,14 +46,15 @@ runs:
           > "$bin/ichnos"
         chmod +x "$bin/ichnos"
         echo "$bin" >> "$GITHUB_PATH"
-        "$bin/ichnos" doctor || echo "::warning::Ichnos cannot trace on this runner: everything runs, nothing is skipped."
+        "$bin/ichnos" doctor || echo "::warning::Ichnos cannot trace on this runner, so everything runs and nothing is skipped."
 
     - name: Fetch the shared memory
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
         ICHNOS_REMOTE: ${{ inputs.remote }}
-      run: ichnos memo pull --remote "$ICHNOS_REMOTE" || echo "::warning::Ichnos could not fetch the shared memory."
+      run: |
+        ichnos memo pull --remote "$ICHNOS_REMOTE" || echo "::warning::Ichnos could not fetch the shared memory."
 
     - name: Run
       shell: bash
@@ -75,4 +76,5 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       env:
         ICHNOS_REMOTE: ${{ inputs.remote }}
-      run: ichnos memo push --remote "$ICHNOS_REMOTE" || echo "::warning::Ichnos could not publish the shared memory (does the job have 'contents: write'?)."
+      run: |
+        ichnos memo push --remote "$ICHNOS_REMOTE" || echo "::warning::Ichnos could not publish the shared memory. Does the job have contents write permission?"
