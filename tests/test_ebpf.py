@@ -1,3 +1,4 @@
+import errno
 import os
 import tempfile
 import unittest
@@ -74,6 +75,13 @@ class TestCalls(unittest.TestCase):
         doubt(event(1, 10, 10, "openat", 5, 9, RDONLY, text="a.txt"))  # relative to an unknown folder
         doubt(event(1, 10, 10, "exec", text=""))  # a program whose name could not be read
         doubt(event(1, 10, 10, "getdents64", 96, 9))  # an unknown folder is listed
+
+    def test_a_chdir_that_failed_is_not_a_doubt_however_long_its_path(self):
+        # What an Ichnos traced by another does to see how long a path bpftrace carries.
+        cut = ("/mark/ready/" + "." * 3000)[:ebpf.OLD_STRLEN - 1]
+        self.assertEqual(self.calls([event(1, 10, 10, "chdir", -errno.ENOENT, text=cut)]), [])
+        (got,) = self.calls([event(1, 10, 10, "chdir", 0, text=cut)])
+        self.assertIsInstance(got, str)
 
     def test_an_execve_closes_only_what_was_marked_for_it(self):
         cloexec = ebpf.CLOEXEC

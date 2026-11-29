@@ -72,7 +72,7 @@ def conclude(unit: Unit, root: Path, store: Store, snapshot: Snapshot, code: int
     """Decides what to remember of a run that was traced (or not: no footprint)."""
     if footprint is None:
         return Outcome(unit.id, "untraced" if code == 0 else "fail", code, seconds, why=why)
-    footprint.files.update(declared(unit.inputs, snapshot))
+    footprint.files.update(declared(unit.inputs + workflow_file(), snapshot))
     if code != 0:
         # A failure is remembered too: not to skip anything, but to recognise a later lucky pass.
         if store.holds(unit, snapshot, "pass"):
@@ -100,6 +100,16 @@ def conclude(unit: Unit, root: Path, store: Store, snapshot: Snapshot, code: int
         return Outcome(unit.id, "probation", 0, seconds, why=["its last run failed"])
     store.put(unit, footprint, seconds, source)
     return Outcome(unit.id, "pass", 0, seconds, why=why, entries=footprint.size())
+
+
+def workflow_file() -> list[str]:
+    """In GitHub Actions, the workflow that runs the unit: no command reads it, yet it decides the
+    tools, their versions and the steps around. ICHNOS_WORKFLOW_INPUT=0 leaves it out."""
+    # GITHUB_WORKFLOW_REF: owner/repo/.github/workflows/ci.yml@refs/heads/main
+    path = os.environ.get("GITHUB_WORKFLOW_REF", "").split("@")[0].split("/", 2)[-1]
+    if os.environ.get("ICHNOS_WORKFLOW_INPUT") == "0" or not path.startswith(".github/"):
+        return []
+    return [path]
 
 
 def tracer() -> str:

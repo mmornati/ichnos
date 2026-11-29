@@ -11,6 +11,27 @@ inputs:
       a plain command is run as usual and never skipped.
     required: false
     default: ""
+  plan:
+    description: >
+      A JSON file of units: `[{"id": "docs", "cmd": "bash build.sh", "job": "docs"}]`. Sets the
+      output `skip` to a JSON object saying, for each job, whether every one of its units passed
+      before on files that have not changed since: `{"docs": true, "tests": false}`. Nothing is
+      run or installed: use it in a first job, and give the others
+      `if: fromJSON(needs.plan.outputs.skip).docs != true`. Read access is enough.
+    required: false
+    default: ""
+  key:
+    description: >
+      Anything else the planned units depend on, one per line. Give the same to
+      `ichnos run --units FILE --id NAME --key ...` in the job that runs them.
+    required: false
+    default: ""
+  needs:
+    description: >
+      `toJSON(needs)`, in a job that gathers the others with `if: always()`. The step fails unless
+      each of them passed, or was skipped because the plan said so.
+    required: false
+    default: ""
   seen:
     description: >
       Names of jobs, separated by spaces. Sets the output `seen` to `true` when these exact files
@@ -43,8 +64,17 @@ inputs:
     description: >
       Share what this job remembered through `refs/ichnos/memo`: `auto` (not for pull requests
       from forks), `always` or `never`. Needs `contents: write` and the checkout's credentials.
+      `artifact` instead leaves the records in an artifact of the run, for a job with `collect`
+      to publish: the job that runs your code then needs read access only, and no signing key.
     required: false
     default: auto
+  collect:
+    description: >
+      `true` in a job that runs after the others, with `if: always()`: publishes what the jobs
+      with `publish: artifact` remembered, signed with `signing-key`. Only this job needs
+      `contents: write`. Nothing is published for a pull request from a fork.
+    required: false
+    default: "false"
   remote:
     description: Git remote that holds the shared memory.
     required: false
@@ -55,6 +85,15 @@ inputs:
     default: "."
 
 outputs:
+  skip:
+    description: "With `plan`: a JSON object, job name to `true` when the job has nothing to do."
+    value: ${{ steps.plan.outputs.skip }}
+  run:
+    description: "With `plan`: a JSON list of the units that have to run."
+    value: ${{ steps.plan.outputs.run }}
+  all:
+    description: "With `plan`: `true` when no unit has to run."
+    value: ${{ steps.plan.outputs.all }}
   seen:
     description: "`true` when the files at hand already passed every job named in `seen`."
     value: ${{ steps.seen.outputs.seen || steps.passed.outputs.seen }}
@@ -91,14 +130,34 @@ runs:
         args=(); while IFS= read -r job; do [ -z "$job" ] || args+=(--job "$job"); done <<< "$ICHNOS_JOBS"
         ichnos passed-in-pull-request --quiet "${args[@]}"
 
+    - name: Did the jobs pass, or were they skipped as planned
+      if: inputs.needs != ''
+      shell: bash
+      env:
+        ICHNOS_NEEDS: ${{ inputs.needs }}
+      run: ichnos verdict
+
     - name: Fetch the shared memory
-      if: inputs.run != '' || inputs.seen != '' || inputs.remember != ''
+      if: inputs.run != '' || inputs.seen != '' || inputs.remember != '' || inputs.plan != '' || inputs.collect == 'true'
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
         ICHNOS_REMOTE: ${{ inputs.remote }}
       run: |
         ichnos memo pull --remote "$ICHNOS_REMOTE" || echo "::warning::Ichnos could not fetch the shared memory."
+
+    - name: Which jobs have nothing to do
+      id: plan
+      if: inputs.plan != ''
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        ICHNOS_SIGNING_KEY: ${{ inputs.signing-key }}
+        ICHNOS_UNITS: ${{ inputs.plan }}
+        ICHNOS_KEYS: ${{ inputs.key }}
+      run: |
+        args=(); while IFS= read -r key; do [ -z "$key" ] || args+=(--key "$key"); done <<< "$ICHNOS_KEYS"
+        ichnos plan "$ICHNOS_UNITS" "${args[@]}"
 
     - name: Were these files seen before
       id: seen
@@ -135,6 +194,52 @@ runs:
         script="$RUNNER_TEMP/ichnos-run.sh"
         printf '%s\n' "$ICHNOS_SCRIPT" > "$script"
         bash --noprofile --norc -eo pipefail "$script"
+
+    - name: Set aside what this job remembered
+      id: fresh
+      if: always() && (inputs.run != '' || inputs.remember != '') && inputs.publish == 'artifact'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        ICHNOS_JOB: ${{ github.job }}
+      run: |
+        out="$RUNNER_TEMP/ichnos-fresh-$RANDOM$RANDOM"
+        ichnos memo fresh "$out" || true
+        echo "folder=$out" >> "$GITHUB_OUTPUT"
+        echo "name=ichnos-memo-$ICHNOS_JOB-$RANDOM$RANDOM" >> "$GITHUB_OUTPUT"
+
+    - name: Hand it to the job that publishes
+      if: always() && steps.fresh.outputs.folder != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ steps.fresh.outputs.name }}
+        path: ${{ steps.fresh.outputs.folder }}
+        if-no-files-found: ignore
+        retention-days: 1
+
+    - name: Fetch what the other jobs remembered
+      if: >-
+        inputs.collect == 'true' && (github.event_name != 'pull_request' ||
+        github.event.pull_request.head.repo.full_name == github.repository)
+      continue-on-error: true
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ichnos-memo-*
+        path: ${{ runner.temp }}/ichnos-collected
+        merge-multiple: true
+
+    - name: Publish what the other jobs remembered
+      if: >-
+        inputs.collect == 'true' && (github.event_name != 'pull_request' ||
+        github.event.pull_request.head.repo.full_name == github.repository)
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        ICHNOS_SIGNING_KEY: ${{ inputs.signing-key }}
+        ICHNOS_REMOTE: ${{ inputs.remote }}
+      run: |
+        ichnos memo take "$RUNNER_TEMP/ichnos-collected"
+        ichnos memo push --remote "$ICHNOS_REMOTE" || echo "::warning::Ichnos could not publish the shared memory. Does the job have contents write permission?"
 
     - name: Publish the shared memory
       if: >-

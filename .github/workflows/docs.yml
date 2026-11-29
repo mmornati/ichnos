@@ -4,24 +4,11 @@ name: Documentation
 # documentation (docs/) under /docs/ (scripts/build-site.sh, strict build).
 # Actions are pinned to a commit SHA (the tag is in the trailing comment).
 
+# No path filter: Ichnos remembers what the build read, and skips it while that is unchanged.
 on:
   push:
     branches: [main]
-    paths:
-      - "docs/**"
-      - "website/**"
-      - "mkdocs.yml"
-      - "requirements-docs.txt"
-      - "scripts/build-site.sh"
-      - ".github/workflows/docs.yml"
   pull_request:
-    paths:
-      - "docs/**"
-      - "website/**"
-      - "mkdocs.yml"
-      - "requirements-docs.txt"
-      - "scripts/build-site.sh"
-      - ".github/workflows/docs.yml"
   workflow_dispatch:
 
 permissions:
@@ -32,8 +19,26 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
+  plan:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      skip: ${{ steps.ichnos.outputs.skip }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: ichnos
+        uses: ./
+        with:
+          plan: .github/ichnos.json
+          # A build that passed on a pull request was never deployed: on main it is another unit.
+          key: ${{ github.event_name != 'pull_request' && 'deploy' || '' }}
+          signing-key: ${{ secrets.ICHNOS_SIGNING_KEY }}
+
+  build:
+    needs: plan
+    if: github.event_name == 'workflow_dispatch' || fromJSON(needs.plan.outputs.skip).build != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -43,15 +48,32 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: requirements-docs.txt
-      - name: Install MkDocs
-        run: pip install -r requirements-docs.txt
-      - name: Build the site (landing at the root, docs under /docs/)
-        run: bash scripts/build-site.sh
+      # The plan decided that it runs, so it is not asked again: the site has to be there.
+      - name: Install MkDocs and build the site (landing at the root, docs under /docs/), traced
+        uses: ./
+        with:
+          publish: artifact # read access only here: the memory job publishes
+          run: ichnos run --no-skip --units .github/ichnos.json --id docs ${{ github.event_name != 'pull_request' && '--key deploy' || '' }}
       - name: Upload the Pages artifact
         if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: site
+
+  # The only job that can write the shared memory, and it runs none of the project's code.
+  memory:
+    if: always() && needs.build.result != 'skipped'
+    needs: [build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # publishes refs/ichnos/memo
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./
+        with:
+          collect: true
+          signing-key: ${{ secrets.ICHNOS_SIGNING_KEY }}
 
   deploy:
     if: github.event_name != 'pull_request'
