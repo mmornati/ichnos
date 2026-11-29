@@ -22,7 +22,7 @@
     <a class="brand" href="./" aria-label="Ichnos, home"><img src="assets/mark.svg" alt="" width="30" height="30">Ichnos</a>
     <nav aria-label="Main">
       <a href="#rule">The rule</a>
-      <a href="#ways">Three ways</a>
+      <a href="#ways">Four ways</a>
       <a href="#measured">Measured</a>
       <a class="keep" href="docs/">Docs</a>
       <a class="gh" href="https://github.com/mmornati/ichnos">GitHub</a>
@@ -130,7 +130,7 @@
 
 <section id="ways">
   <div class="wrap">
-    <h2>Three ways to use it, safest first</h2>
+    <h2>Four ways to use it, safest first</h2>
     <p class="lede">Start with the first. It stores nothing, needs no write access, and is the one that saves time today.</p>
 
     <ol class="ways">
@@ -217,14 +217,50 @@ ichnos batch units.json
 ichnos explain --id lint -- ruff check .</code></pre>
         </div>
       </li>
+
+      <li>
+        <div>
+          <h3>Skip whole jobs, on pull requests too</h3>
+          <span class="status trial">experimental: new in 0.2</span>
+          <p>A first job, the plan, says which jobs read nothing that has changed, before any of them starts. A job that is one command is traced. Any other job, with its steps, other people's actions and containers, is watched as a whole by the kernel.</p>
+          <ul>
+            <li>Edit a page of documentation: the tests never start. No path filter.</li>
+            <li>You choose which jobs Ichnos decides for. The others are left alone.</li>
+            <li>Jobs that run your code need read access only.</li>
+          </ul>
+        </div>
+        <div class="code">
+          <button class="copy" type="button">Copy</button>
+<pre><code><span class="k">plan</span>:
+  <span class="k">outputs</span>:
+    <span class="k">skip</span>: ${{ steps.ichnos.outputs.skip }}
+  <span class="k">steps</span>:
+    - <span class="k">uses</span>: actions/checkout@v7
+    - <span class="k">id</span>: ichnos
+      <span class="k">uses</span>: mmornati/ichnos@v0
+      <span class="k">with</span>:
+        <span class="k">plan-watched</span>: lint
+
+<span class="k">lint</span>:
+  <span class="k">needs</span>: plan
+  <span class="k">if</span>: fromJSON(needs.plan.outputs.skip).lint != <span class="s">true</span>
+  <span class="k">steps</span>:
+    - <span class="k">uses</span>: actions/checkout@v7
+    - <span class="k">uses</span>: mmornati/ichnos@v0
+      <span class="k">with</span>: { <span class="k">watch-start</span>: lint }
+    - <span class="k">run</span>: npm ci &amp;&amp; npm run lint
+    - <span class="k">uses</span>: mmornati/ichnos@v0
+      <span class="k">with</span>: { <span class="k">watch-stop</span>: lint }</code></pre>
+        </div>
+      </li>
     </ol>
   </div>
 </section>
 
 <section class="film" id="film">
   <div class="wrap">
-    <h2>Explained in a minute and a half</h2>
-    <p>The problem, the rule, what a footprint is, and what is still experimental. With subtitles.</p>
+    <h2>Explained in under two minutes</h2>
+    <p>The problem, the rule, what a footprint is, what is new on pull requests, and what is still experimental. With subtitles.</p>
     <div class="stage">
       <iframe src="videos/ichnos-explained/?embed=1&amp;lang=en" title="Ichnos, explained" loading="lazy" allow="fullscreen; autoplay" allowfullscreen></iframe>
     </div>
@@ -245,6 +281,8 @@ ichnos explain --id lint -- ruff check .</code></pre>
           <li><b>1.3× with eBPF, 1.8× to 2× with strace</b><span>What tracing a whole suite costs, on three GitHub runners.</span></li>
           <li><b>1,136 of 1,137</b><span>Test classes with the same footprint under both tracers. In the other one, eBPF is the accurate one.</span></li>
           <li><b>11 to 30 of 40</b><span>Commits on <code>main</code> that would not have repeated their tests, replayed on four repositories.</span></li>
+          <li><b>110 starts instead of 137</b><span>A 16-minute job on the 166 pushes of 60 real pull requests, against the hand-written path filter it had.</span></li>
+          <li><b>0 to 7%</b><span>What watching a whole job costs on a GitHub runner, plus about ten seconds to start and stop.</span></li>
         </ul>
       </div>
       <div class="open">
@@ -252,9 +290,10 @@ ichnos explain --id lint -- ruff check .</code></pre>
         <ul>
           <li><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12"/></svg><b>Anyone else's project</b><span>Every measurement comes from the author's own repositories.</span></li>
           <li><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12"/></svg><b>A time gain from tracing on a tightly coupled codebase</b><span>Where a few modules are read by most tests, most tests run again, with the cost of tracing on top.</span></li>
+          <li><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12"/></svg><b>A gain on short jobs</b><span>On five jobs of 12 to 105 seconds, a quarter of the work was avoided and nearly all of it spent again on following the rest: 4% saved.</span></li>
           <li><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12"/></svg><b>Go, Rust, JVM projects</b><span>Traced so far: Python, and one Node suite where tracing was too slow to be worth it.</span></li>
           <li><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12"/></svg><b>The network, the clock, tool versions</b><span>Tracing does not see them. Keep a scheduled full run.</span></li>
-          <li><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12"/></svg><b>A stable interface</b><span>This is version 0.1. Options and the format of what is remembered may still change.</span></li>
+          <li><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12"/></svg><b>A stable interface</b><span>This is version 0.2. Options and the format of what is remembered may still change.</span></li>
         </ul>
       </div>
     </div>

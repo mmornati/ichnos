@@ -14,6 +14,10 @@ kernel all touch the same inodes. The price is a coarser footprint than a traced
   list. So does creating any other file there, which costs a needless run, never a wrong skip;
 * what other processes did meanwhile counts too.
 
+Start watching right after the checkout. A file made earlier in the job from a file of the
+repository (compiled, bundled, copied) would be read in its place, and the original would only
+be looked at. Python sources are the one case handled here: looking at one counts as reading it.
+
 Needs bpftrace as root, a kernel with type information (BTF), and Linux. Anything doubtful makes
 the job run and not be remembered.
 """
@@ -37,6 +41,7 @@ from .snapshot import Snapshot
 WATCHED = ["watched"]  # part of the unit's key: never mixed with a traced or whole-tree result
 KEYS = int(os.environ.get("ICHNOS_WATCH_KEYS") or 1_000_000)  # inodes a table can hold: a full one lost some
 PROBLEM = re.compile(r"ERROR:|[Ll]ost \d+|[Mm]ap full|max_map_keys|E2BIG")
+STANDS_IN = (".py", ".pyi")  # sources that a cached, compiled form can stand in for
 ENTRY = re.compile(r"^@([opsl])\[(\d+)\]: ")
 # What the kernel asks its security hooks, whoever the caller is: open (and execute), walking
 # through or checking access, reading attributes, reading a link. Following one cannot be asked
@@ -131,7 +136,7 @@ def start(root: Path, name: str, timeout: float = 30.0) -> tuple[bool, str]:
     if not os.path.exists("/sys/kernel/tracing/available_filter_functions"):
         # In some containers the list of functions that can be watched is not mounted: bpftrace needs it.
         subprocess.run([*sudo, "mount", "-t", "tracefs", "nodev", "/sys/kernel/tracing"], capture_output=True)
-    why = "bpftrace did not start"
+    why, began = "bpftrace did not start", time.time()
     for style in ("fentry", "kprobe"):
         script, out, err = folder / f"{style}.bt", folder / f"{style}.out", folder / f"{style}.err"
         script.write_text(program(style))
@@ -156,7 +161,7 @@ def start(root: Path, name: str, timeout: float = 30.0) -> tuple[bool, str]:
             os.stat(canary)
             state.update(style=style, canary=seen, started=time.time(), token=token)
             (folder / "state.json").write_text(json.dumps(state))
-            return True, style
+            return True, f"{style}, ready in {time.time() - began:.1f}s"
         why = " ".join(err.read_text(errors="replace").split())[-300:] or why
         _signal(sudo, "KILL", script)
     shutil.rmtree(folder, ignore_errors=True)
@@ -171,7 +176,8 @@ def stop_quietly(folder: Path) -> None:
             _signal(sudo, "KILL", folder / f"{style}.bt")
 
 
-def stop(root: Path, name: str, timeout: float = 120.0) -> tuple[Footprint | None, list[str], float, Snapshot]:
+def stop(root: Path, name: str, timeout: float = 120.0,
+         strict_stat: bool = False) -> tuple[Footprint | None, list[str], float, Snapshot]:
     """Stops watching. Returns the footprint, or None and why the job cannot be remembered."""
     folder = state_dir(root, name)
     try:
@@ -266,6 +272,15 @@ def stop(root: Path, name: str, timeout: float = 120.0) -> tuple[Footprint | Non
             footprint.files[path] = snapshot.files[path]
         elif path in snapshot.links:
             footprint.files[path] = snapshot.files[path]  # looked at: perhaps followed
+        elif strict_stat or path.endswith(STANDS_IN):
+            # Python only looks at a source whose bytecode it already has, and then runs the
+            # bytecode: looking at it is depending on what it says.
+            footprint.files[path] = snapshot.files[path]
         else:
             footprint.exists[path] = "file"
+    if not footprint.files and not footprint.exists:
+        # Seen on a real job: an action that reads the repository through GitHub's API, not from
+        # the checkout. Remembered, it would have been skipped whatever changed.
+        return None, ["it touched no file of the repository: what it depends on is somewhere Ichnos cannot see"], \
+            seconds, snapshot
     return footprint, [], seconds, snapshot

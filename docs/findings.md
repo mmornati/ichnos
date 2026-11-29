@@ -1,5 +1,8 @@
 # Findings
 
+The first part was measured on 29 November 2026 for version 0.1. [On pull requests](#on-pull-requests),
+at the end, was measured the same day and the next for version 0.2.
+
 Measured on 29 November 2026 with Ichnos itself, in a Linux container on an arm64 Mac. On a
 GitHub-hosted runner only Ichnos's own tests and its action have run: tracing works there, low-overhead mode included,
 and a second run on unchanged files is skipped through the shared memory.
@@ -253,3 +256,172 @@ pull request that added it was the first case, and the run on `main` skipped as 
 
 "Skippable" was replayed against GitHub's records before the change, not observed over time.
 
+## On pull requests
+
+Version 0.2 decides before a job starts, and can watch a whole job. Both were tried on
+`home-assistant-csnet-home`, a Python project with 297 merged pull requests, in a draft pull
+request of nine pushes ([#298](https://github.com/mmornati/home-assistant-csnet-home/pull/298)),
+and replayed on the 166 pushes of its last 60 merged pull requests. Everything below ran on
+GitHub-hosted runners unless said otherwise.
+
+### In short
+
+| Question | Answer |
+|---|---|
+| Does it skip the right jobs? | Yes, on every push of the trial: see the table below |
+| Does it need a path filter? | No. One job was found that it cannot follow, and it now refuses to remember such a job |
+| What does a job cost when it runs? | Watched: 0 to 7% and about 10 s. Traced with eBPF: 9 to 13% on tests, 20 to 30% on a job that installs its tools |
+| Is it worth it on short jobs? | **No.** On five jobs of 12 s to 105 s, 4% of runner time is saved and nobody waits less |
+| Is it worth it on a long job? | **Yes.** A 16-minute job starts 110 times instead of 137 with the hand-written filter it replaces |
+
+### What tracing and watching cost
+
+The project's own tests, timed in turn in one job, three rounds
+(`pytest tests/`, one process, about 1,200 tests):
+
+| | Seconds | Relative |
+|---|---|---|
+| Plain | 31.7, 32.2, 32.5 | 1× |
+| Watched as a job (`ichnos watch`) | 34.3, 34.4, 34.8 | 1.07× |
+| Traced with eBPF (`ichnos run`) | 36.2, 36.4, 36.7 | 1.13× |
+| Traced with `strace` | 77.8, 79.0, 78.2 | 2.44× |
+
+The replay of recorded days, a longer job (`pytest tests/replay -n auto`, 35 tests on 4
+processors), two rounds:
+
+| | Seconds | Relative |
+|---|---|---|
+| Plain | 433.7, 428.2 | 1× |
+| Watched as a job | 434.8, 410.3 | 0.98×: no cost that can be told from the noise |
+| Traced with eBPF | 478.2, 462.5 | 1.09× |
+
+Watching sends nothing out of the kernel until the end, which is why it costs less than
+tracing. What it does cost is fixed: the watcher takes 3.7 to 8.6 s to be ready on a hosted
+runner, and about 3 s to stop and be read.
+
+### The trial, push by push
+
+The `Validate` workflow has six jobs. Four became traced units (`style`, `lint`, `tests`,
+`security`), Hassfest became a watched job, and the HACS validation was left alone (see below).
+Before the trial, the median run of this workflow on a pull request took 115 s from start to end
+(20 runs, 78 to 131 s).
+
+| Push | Jobs started, of five | Start to end |
+|---|---|---|
+| The workflow file itself | all five | 150 s, 186 s |
+| The file of units | `style`, `tests` | 143 s |
+| A new, unrelated workflow file | `style` | 38 s |
+| `README.md` | `style` | 50 s |
+| One test file | `style`, `tests` | 132 s |
+| One translation file | `style`, `tests`, Hassfest | 174 s |
+| One source file | all five | 189 s |
+
+- **Nothing was declared.** That a translation is read by Hassfest and by the tests, and not by
+  the linter or the security scan, came from watching and tracing.
+- **`style` always ran.** `black .` and `isort .` walk the whole repository and read
+  `README.md`: a job that reads everything gains nothing.
+- **When everything runs, the run is slower than before**: 150 to 189 s against 115 s. The plan
+  comes first (6 to 12 s, plus the wait for a second runner), and the jobs are traced.
+  `tests` is not comparable: in the trial it installs another test harness than on `main`.
+- **A failure stays a failure.** A push that broke the formatting made `style` fail and the
+  gathering job with it, while three other jobs were skipped.
+
+Per job, when it ran (median, against the median before):
+
+| Job | Before | In the trial | |
+|---|---|---|---|
+| `lint` (installs Home Assistant, then Pylint) | 105 s | 126 s (113 to 163) | traced |
+| `security` (installs, then Bandit) | 103 s | 133 s (111 to 156) | traced |
+| `style` | 12 s | 22 s (16 to 31) | traced |
+| Hassfest (a container action) | 18 s | 30 s (28 to 34) | watched |
+| The plan | | 8 s (6 to 12) | |
+| The job that publishes the memory | | 9 s (6 to 15) | |
+
+A `pip install` of a large package is the expensive thing to trace: thousands of files written,
+each one an event.
+
+### Replayed on 166 real pushes
+
+The footprints made on GitHub during the trial, applied to every commit of the last 60 merged
+pull requests, each taken as one push (`ichnos estimate --pulls`):
+
+| Job | Not started, of 166 pushes |
+|---|---|
+| `lint` | 64 |
+| `security` | 60 |
+| Hassfest | 60 |
+| `tests` | 32 |
+| `style` | 19 |
+| No job at all | 19 |
+| All five | 101 |
+
+With the durations measured above, and counting the plan, the memory job and the gathering job:
+
+| | Runner seconds, 166 pushes | Longest job per push |
+|---|---|---|
+| Before | 47,559 | 106 s |
+| With Ichnos | 45,781 (4% less) | 111 s |
+| With Ichnos, if a job that runs cost what it did before | 35,698 (25% less) | |
+
+So on this workflow a quarter of the work is avoided, and nearly all of that is spent again on
+following the jobs that do run. `tests` is an estimate here (its plain time, times 1.13, plus
+8 s): the trial's own `tests` job does different work.
+
+On a private repository GitHub bills each job rounded up to the minute: the three extra jobs
+would then cost more than they save. All of this was measured on a public one.
+
+### A long job, against its hand-written filter
+
+`Replay samples` takes 16 minutes (median of 30 runs, 7 to 35) and has a careful `paths:`
+filter, with exclusions and a comment that justifies them. One traced run of it gave a footprint
+of 35 files, 79 paths looked at, 7 folders and 217 absent paths (in a container, with `strace`).
+On the same 166 pushes (`validation/filter_vs_footprint.py`):
+
+| | Pushes that start the job |
+|---|---|
+| The hand-written filter | 137 |
+| Ichnos | 110 |
+| Both | 109 |
+| The filter only | 28 |
+| Ichnos only | 1 |
+
+- **27 fewer starts of a 16-minute job**, a fifth of them. GitHub applies `paths:` to everything
+  the pull request has changed so far, so once a matching file is touched, every later push
+  runs the job, even a fix to a comment elsewhere. A footprint is compared push by push.
+- The one push only Ichnos would start is an artefact of the replay: the branch had merged
+  `main`, whose state the replay does not have in memory and a real run would.
+- Watched, this job costs nothing measurable, so those 27 starts are a net gain: about 7 hours
+  of runner time over 60 pull requests, and as many 16-minute waits.
+- This job also reads samples fetched from another repository, which git does not see. Their
+  version has to be given as a `key`.
+
+### What went wrong, and what was changed
+
+- **A job that reads the repository through the network.** The HACS validation asks GitHub's API
+  for the files, and never opens the checkout. Watched, it depended on one file, the workflow,
+  and would have been skipped whatever changed. A watched job that touched no file of the
+  repository is now refused. A job that reads some files locally and the rest remotely would
+  still be remembered wrongly: leave such jobs out.
+- **Bytecode that was already there.** When a step before the watching had compiled the Python
+  sources, the watched job only looked at them: 17 files read where 35 were. Looking at a Python
+  source now counts as reading it, and the guide says to start watching right after the checkout.
+- **Tests that copy files of the repository into a system folder.** One test file copies
+  blueprints into the test harness's own folder; a traced unit that does so is not remembered,
+  as designed. It was left out of the trial.
+- **An Ichnos traced by another one** was never remembered, because of a path its eBPF session
+  makes over-long on purpose. Fixed: this repository's own tests are now skipped when untouched.
+
+### On this repository
+
+Ichnos's own workflows use all of it since 0.2. The hand-written path filter of the
+documentation workflow is gone: its build is a traced unit, skipped by the plan on the first
+push that only touched the code. The test job grew from 1 min 36 s to about 2 min 20 s when it
+runs: it is a tracer tracing itself. The plan takes 5 to 10 s.
+
+### Not measured
+
+- A second project, another language, a monorepo.
+- The trial over weeks: nine pushes in one day say that it works, not how it ages.
+- Pull requests from forks, which read the memory and publish nothing.
+- A docker build under watch. A `docker run` that mounts the repository elsewhere is covered by
+  a test that runs on GitHub.

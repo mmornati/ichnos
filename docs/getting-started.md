@@ -52,7 +52,7 @@ Name the jobs as GitHub shows them in the pull request's checks. A name also sta
 matrix: `test` covers `test (3.12)` and `test (3.13)`, and all of them must have succeeded.
 
 !!! note "Which version"
-    `@v0` follows the latest 0.x release. Use `@v0.1.0`, or a commit you have read, to stay on
+    `@v0` follows the latest 0.x release. Use `@v0.2.0`, or a commit you have read, to stay on
     exactly one version. Ichnos is at version 0: options may still change between 0.x releases.
 
 ## Three things to decide
@@ -85,7 +85,9 @@ ichnos: to run: on pull request #76 these did not run and pass: Unit tests
 
 ## Going further
 
-- For docker builds and browser tests, remember whole trees: see
+- To skip whole jobs on pull requests, without a path filter: see
+  [Skipping jobs on pull requests](pull-requests.md).
+- For docker builds and browser tests where eBPF is not available, remember whole trees: see
   [Without tracing: the whole tree](design.md#without-tracing-the-whole-tree).
 - To trace commands and skip them one by one, read [How it works](design.md) and
   [What was measured](findings.md) first: that part is experimental.
@@ -93,7 +95,7 @@ ichnos: to run: on pull request #76 these did not run and pass: Unit tests
 On a machine of your own:
 
 ```bash
-pip install git+https://github.com/mmornati/ichnos@v0.1.0
+pip install git+https://github.com/mmornati/ichnos@v0.2.0
 ichnos doctor
 ichnos run --id tests -- python -m unittest discover tests
 ```

@@ -33,6 +33,15 @@ const STR = {
     w1: "Ask GitHub what the pull request passed", w1s: "nothing stored, read-only", w1p: "in service on four repositories",
     w2: "Remember that these exact files passed", w2s: "docker builds, browser tests", w2p: "works",
     w3: "Trace every command", w3s: "skip what a change cannot reach", w3p: "experimental",
+    qTitle: "On a pull request: decided before the jobs start",
+    qPull: "pull request", qFile: "docs/guide.md", qEdited: "edited",
+    qPlan: "plan", qPlanS: "a few seconds, nothing installed",
+    qJ1: "tests", qJ2: "lint", qJ3: "docs",
+    qNot: "not started", qRuns: "runs",
+    qWatch: "watched as a whole, by inode",
+    qWatchS: "steps · other people's actions · containers",
+    qReal: "a 16-minute job, 166 real pushes", qHand: "hand-written filter", qIch: "Ichnos",
+    qHandV: "137 starts", qIchV: "110 starts",
     mTitle: "Measured, not promised",
     mSkips: "skipped tests, run again to check",
     mCond: "ai-running-coach · 12 merges · 29 November 2026",
@@ -43,7 +52,7 @@ const STR = {
     lCond: "1,140 test classes · three GitHub runners · 29 November 2026",
     lPlain: "no tracing", lE: "eBPF", lS: "strace",
     lPlainV: "1×", lEV: "1.3×", lSV: "1.8× to 2×",
-    lCoupled: "tightly coupled code: most tests still run",
+    lCoupled: "short jobs, tightly coupled code: nothing saved",
     lStamp: "EXPERIMENTAL",
     sTitle: "Start with the safe one",
     s1: "a few lines in a workflow", s2: "nothing stored", s3: "no write access",
@@ -220,6 +229,59 @@ function sWays(t, d, cues) {
   rule(80, 250 + 3 * 122 - 52, 1200, C.ink, seg(t, at(cues, 3, 11.5) + 0.3, at(cues, 3, 11.5) + 1));
 }
 
+function sPulls(t, d, cues) {
+  const a1 = at(cues, 1, 5.5), a2 = at(cues, 2, 9.5), a3 = at(cues, 3, 15);
+  title(S.qTitle, seg(t, 0.2, 0.9));
+
+  // The change: one page of documentation.
+  const k0 = seg(t, 0.5, 1.1);
+  text(S.qPull, 80, 212, { size: 18, color: C.faint, alpha: k0 });
+  rule(80, 226, 380, C.ink, seg(t, 0.5, 1.3));
+  track(96, 262, 30, 0.2, C.accent, seg(t, 0.9, 1.4), 3.6);
+  text(S.qFile, 126, 272, { size: 22, font: MONO, color: C.warn, alpha: seg(t, 0.9, 1.4) });
+  text(S.qEdited, 380, 272, { size: 16, color: C.warn, align: "right", alpha: seg(t, 1.2, 1.7) });
+  rule(80, 290, 380, C.line, seg(t, 0.9, 1.5));
+
+  // The plan: a first job.
+  const kp = outCubic(seg(t, 1.6, 2.2));
+  arrow(396, 262, 476, 262, seg(t, 1.4, 1.9), C.faint);
+  panel(490, 222, 190, 80, { r: 3, fill: C.term, stroke: false, alpha: kp });
+  text(S.qPlan, 585, 272, { size: 30, weight: 500, font: MONO, color: C.termInk, align: "center", alpha: kp });
+  text(S.qPlanS, 585, 332, { size: 16, color: C.faint, align: "center", alpha: seg(t, 2.0, 2.6) });
+
+  // The jobs: two never start, one runs.
+  const jobs = [[S.qJ1, 0], [S.qJ2, 0], [S.qJ3, 1]];
+  jobs.forEach(([name, runs], i) => {
+    const a = a1 + i * 0.55, k = outCubic(seg(t, a, a + 0.5)), y = 214 + i * 62;
+    arrow(694, 262, 776, y + 22, seg(t, a - 0.3, a + 0.2), C.faint);
+    ctx.save();
+    ctx.globalAlpha *= k;
+    if (!runs) ctx.setLineDash([5, 5]);
+    ctx.strokeStyle = runs ? C.accent : C.good; ctx.lineWidth = runs ? 2.5 : 1.5;
+    ctx.strokeRect(790, y, 410, 46);
+    ctx.restore();
+    text(name, 812, y + 31, { size: 23, weight: 500, font: MONO, color: runs ? C.warn : C.soft, alpha: k });
+    text(runs ? S.qRuns : S.qNot, 1182, y + 30, { size: 19, weight: runs ? 600 : 400, color: runs ? C.warn : C.good, align: "right", alpha: seg(t, a + 0.3, a + 0.8) });
+  });
+
+  // A whole job, watched from the outside.
+  rule(80, 452, 1200, C.ink, seg(t, a2 - 0.2, a2 + 0.6));
+  const kw = seg(t, a2, a2 + 0.6);
+  track(100, 506, 40, 0, C.ink, kw, 3.6);
+  text(S.qWatch, 140, 504, { size: 31, weight: 700, font: SERIF, color: C.ink, alpha: kw });
+  text(S.qWatchS, 140, 544, { size: 21, color: C.soft, alpha: seg(t, a2 + 0.6, a2 + 1.2) });
+
+  // Measured: starts of a long job, against the filter it replaces. To scale.
+  const x0 = 870, unit = 215 / 137;
+  text(S.qReal, 700, 488, { size: 15, font: MONO, color: C.faint, alpha: seg(t, a3, a3 + 0.5) });
+  [[S.qHand, S.qHandV, 137, C.faint, 0.3], [S.qIch, S.qIchV, 110, C.accent, 1.6]].forEach(([name, value, n, color, off], i) => {
+    const k = outCubic(seg(t, a3 + off, a3 + off + 0.9)), y = 506 + i * 40;
+    text(name, 700, y + 19, { size: 17, color: C.soft, alpha: seg(t, a3 + off - 0.1, a3 + off + 0.4) });
+    panel(x0, y, unit * n * k, 24, { r: 0, fill: color, stroke: false });
+    text(value, x0 + unit * n * k + 10, y + 18, { size: 16, weight: 600, font: MONO, color: i ? C.warn : C.ink, alpha: seg(t, a3 + off + 0.7, a3 + off + 1.1) });
+  });
+}
+
 function sProof(t, d, cues) {
   const a1 = at(cues, 1, 4.4), a2 = at(cues, 2, 8.4);
   title(S.mTitle, seg(t, 0.2, 0.9));
@@ -319,5 +381,5 @@ VIDEO.create({
   background: paper,
   fonts: ['700 20px "Cardo"', '400 20px "Cardo"'],
   poster: "rule",
-  scenes: { problem: sProblem, rule: sRule, footprint: sFootprint, ways: sWays, proof: sProof, limits: sLimits, start: sStart },
+  scenes: { problem: sProblem, rule: sRule, footprint: sFootprint, ways: sWays, pulls: sPulls, proof: sProof, limits: sLimits, start: sStart },
 });

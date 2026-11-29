@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ichnos-ci"
-version = "0.1.0"
+version = "0.2.0"
 description = "Skips a CI command when nothing it read last time has changed"
 readme = "README.md"
 requires-python = ">=3.9"
