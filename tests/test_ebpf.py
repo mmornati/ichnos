@@ -1,0 +1,99 @@
+import os
+import tempfile
+import unittest
+
+from ichnos import ebpf
+from ichnos.strace import fd_path, string
+
+MARK = "/.ichnos-test"
+RDONLY, DIRECTORY = os.O_RDONLY, getattr(os, "O_DIRECTORY", 0)
+
+
+def event(ts, pid, tid, name, ret=0, a=0, b=0, comm="python3", text=""):
+    return (ts, pid, tid, name, ret, a, b, comm, text)
+
+
+def line(*args, **kwargs):
+    return "\t".join(str(x) for x in event(*args, **kwargs)) + "\n"
+
+
+class TestCalls(unittest.TestCase):
+    def calls(self, events, cwd="/r"):
+        return list(ebpf.calls(events, cwd))
+
+    def test_a_relative_path_is_placed_from_the_working_directory(self):
+        (call,) = self.calls([event(1, 10, 10, "openat", 3, ebpf.AT_FDCWD, RDONLY, text="data/a.txt")])
+        self.assertEqual((call.name, string(call.args[1]), call.result), ("openat", "/r/data/a.txt", "3</r/data/a.txt>"))
+        self.assertIn("O_RDONLY", call.args[2])
+
+    def test_a_folder_is_listed_through_the_descriptor_that_opened_it(self):
+        got = self.calls([event(1, 10, 10, "openat", 4, ebpf.AT_FDCWD, RDONLY | DIRECTORY, text="/r/data"),
+                          event(2, 10, 10, "getdents64", 96, 4)])
+        self.assertEqual(fd_path(got[1].args[0]), "/r/data")
+
+    def test_a_closed_descriptor_is_forgotten(self):
+        # Otherwise a socket that gets the same number would be taken for the file.
+        got = self.calls([event(1, 10, 10, "openat", 4, ebpf.AT_FDCWD, RDONLY, text="/r/a"),
+                          event(2, 10, 10, "close", 0, 4),
+                          event(3, 10, 10, "sendfile", 5, 4, 7)])
+        self.assertIsNone(fd_path(got[1].args[0]))
+
+    def test_a_child_inherits_descriptors_and_working_directory(self):
+        got = self.calls([event(1, 10, 10, "chdir", 0, text="/r/sub"),
+                          event(2, 10, 10, "openat", 4, ebpf.AT_FDCWD, RDONLY | DIRECTORY, text="."),
+                          event(3, 10, 10, "fork", 20),
+                          event(4, 20, 20, "getdents64", 96, 4),
+                          event(5, 20, 20, "newfstatat", -2, ebpf.AT_FDCWD, 0, text="x")])
+        self.assertEqual(fd_path(got[2].args[0]), "/r/sub")
+        self.assertEqual(string(got[3].args[1]), "/r/sub/x")
+        self.assertTrue(got[3].missing)
+
+    def test_a_path_relative_to_a_descriptor(self):
+        got = self.calls([event(1, 10, 10, "openat", 4, ebpf.AT_FDCWD, RDONLY | DIRECTORY, text="/r/data"),
+                          event(2, 10, 10, "openat", 5, 4, RDONLY, text="a.txt")])
+        self.assertEqual(string(got[1].args[1]), "/r/data/a.txt")
+
+    def test_the_program_of_an_execve_is_the_one_announced_before_it(self):
+        got = self.calls([event(1, 10, 10, "exec", text="/r/tool.sh"), event(2, 10, 10, "execve", 0)])
+        self.assertEqual((got[0].name, string(got[0].args[0]), got[0].ok), ("execve", "/r/tool.sh", True))
+
+    def test_doubt_is_reported_not_guessed(self):
+        long = "/r/" + "x" * 300
+        self.assertEqual(self.calls([event(1, 10, 10, "newfstatat", 0, ebpf.AT_FDCWD, 0, text=long[:ebpf.STRLEN - 1])]),
+                         [None])  # a path cut short
+        self.assertEqual(self.calls([event(1, 10, 10, "openat", 5, 9, RDONLY, text="a.txt")]), [None])  # unknown folder
+        self.assertEqual(self.calls([event(1, 10, 10, "execve", 0)]), [None])  # no program announced
+
+    def test_a_stat_of_an_open_descriptor_says_nothing_new(self):
+        self.assertEqual(self.calls([event(1, 10, 10, "newfstatat", 0, 3, 0, text="")]), [])
+
+
+class TestOwners(unittest.TestCase):
+    def owners(self, *lines):
+        with tempfile.NamedTemporaryFile("w", suffix=".trace") as f:
+            f.writelines(lines)
+            f.flush()
+            return ebpf.owners(f.name, MARK)
+
+    def test_children_belong_to_the_unit_of_their_parent_even_when_lines_are_out_of_order(self):
+        owner = self.owners(line(5, 20, 20, "fork", 30),  # written before the fork that made 20
+                            line(1, 10, 10, "mark", text=MARK + "/7"),
+                            line(2, 10, 10, "fork", 20),
+                            line(3, 50, 50, "mark", text=MARK + "/8"),
+                            line(4, 99, 99, "fork", 100))  # not ours
+        self.assertEqual(owner, {10: 7, 20: 7, 30: 7, 50: 8})
+
+    def test_a_thread_id_used_by_two_units_cannot_be_sorted_out(self):
+        self.assertIsNone(self.owners(line(1, 10, 10, "mark", text=MARK + "/1"), line(2, 10, 10, "fork", 20),
+                                      line(3, 50, 50, "mark", text=MARK + "/2"), line(4, 50, 50, "fork", 20)))
+
+
+class TestProgram(unittest.TestCase):
+    def test_only_the_syscalls_this_kernel_has_are_probed(self):
+        with tempfile.TemporaryDirectory() as events:
+            for name in ("openat", "newfstatat"):
+                os.makedirs(os.path.join(events, f"sys_enter_{name}"))
+            text = ebpf.program(MARK, events)
+        self.assertIn("sys_enter_openat ", text)
+        self.assertNotIn("sys_enter_open ", text)
+        self.assertIn(MARK + "/exit", text)

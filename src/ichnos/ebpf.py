@@ -1,0 +1,434 @@
+"""Traces with eBPF (bpftrace) instead of strace: the kernel reports the calls, nothing is stopped.
+
+One session watches every unit of a run. A unit asks to be watched by trying to `chdir` into a
+path only Ichnos knows, since process ids differ between a container and the kernel. The events
+are then sorted out per unit and turned into the same calls the strace reader produces, so the
+rules that build a footprint are shared.
+
+Needs root (directly or through `sudo -n`) and bpftrace. Anything doubtful (lost events, a path
+cut short, an unknown descriptor) makes the unit untraced: it ran, it is not remembered.
+"""
+
+from __future__ import annotations
+
+import errno
+import os
+import posixpath
+import shutil
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from typing import Iterable, Iterator
+
+from .strace import Call
+
+EVENTS = "/sys/kernel/tracing/events/syscalls"
+STRLEN = 200  # the longest string bpftrace 0.20 can carry
+AT_FDCWD = -100
+
+# tracepoint: (name the footprint rules know, path argument, first number, second number)
+CALLS = {
+    "open": ("open", "filename", "flags", None),
+    "openat": ("openat", "filename", "dfd", "flags"),
+    "openat2": ("openat2", "filename", "dfd", None),
+    "stat": ("stat", "filename", None, None),
+    "lstat": ("lstat", "filename", None, None),
+    "newstat": ("stat", "filename", None, None),
+    "newlstat": ("lstat", "filename", None, None),
+    "newfstatat": ("newfstatat", "filename", "dfd", None),
+    "statx": ("statx", "filename", "dfd", None),
+    "access": ("access", "filename", None, None),
+    "faccessat": ("faccessat", "filename", "dfd", None),
+    "faccessat2": ("faccessat2", "filename", "dfd", None),
+    "readlink": ("readlink", "path", None, None),
+    "readlinkat": ("readlinkat", "pathname", "dfd", None),
+    "execveat": ("execveat", "filename", "fd", None),
+    "chdir": ("chdir", "filename", None, None),
+    "fchdir": ("fchdir", None, "fd", None),
+    "getdents": ("getdents", None, "fd", None),
+    "getdents64": ("getdents64", None, "fd", None),
+    "sendfile64": ("sendfile", None, "out_fd", "in_fd"),
+    "copy_file_range": ("copy_file_range", None, "fd_in", "fd_out"),
+    "close": ("close", None, "fd", None),
+    "close_range": ("close_range", None, "fd", "max_fd"),
+    "dup": ("dup", None, "fildes", None),
+    "dup2": ("dup2", None, "oldfd", "newfd"),
+    "dup3": ("dup2", None, "oldfd", "newfd"),
+    "fcntl": ("fcntl", None, "fd", "cmd"),
+}
+AT_NAMES = {"openat", "openat2", "newfstatat", "statx", "faccessat", "faccessat2", "readlinkat", "execveat"}
+F_DUPFD, F_DUPFD_CLOEXEC = 0, 1030
+
+
+def program(mark: str, events: str = EVENTS) -> str:
+    """The bpftrace script, for the syscalls this kernel has."""
+    row = '"%llu\\t%d\\t%d\\t{name}\\t%d\\t%d\\t%d\\t%s\\t%s\\n", nsecs, pid, tid, {ret}, {a}, {b}, comm, {s}'
+    fill = "." * 150  # bpftrace buffers its output file: these lines push READY out of the buffer
+    out = [
+        'BEGIN { printf("READY\\n"); unroll(100) { printf("#%s\\n", "' + fill + '"); } }',
+        # A unit asks to be watched, and the session is told to end, through paths no one else uses.
+        'tracepoint:syscalls:sys_enter_chdir /strncmp(str(args->filename), "%s/", %d) == 0/ {' % (mark, len(mark) + 1),
+        '  if (strncmp(str(args->filename), "%s/exit", %d) == 0) { exit(); }' % (mark, len(mark) + 5),
+        "  @p[tid] = 1;",
+        "  printf(" + row.format(name="mark", ret="0", a="0", b="0", s="str(args->filename)") + ");",
+        "}",
+        "tracepoint:sched:sched_process_fork /@p[args->parent_pid]/ { @p[args->child_pid] = 1;",
+        '  printf("%llu\\t%d\\t%d\\tfork\\t%d\\t0\\t0\\t-\\t\\n", nsecs, pid, tid, args->child_pid); }',
+        "tracepoint:sched:sched_process_exit /@p[tid]/ { delete(@p[tid]); delete(@s[tid]); "
+        "delete(@n[tid]); delete(@a[tid]); delete(@b[tid]); }",
+        # The path of a successful execve is gone when it returns: it is reported on the way in,
+        # and the result on the way out.
+        "tracepoint:syscalls:sys_enter_execve /@p[tid]/ { printf("
+        + row.format(name="exec", ret="0", a="0", b="0", s="str(args->filename)") + "); }",
+        "tracepoint:syscalls:sys_exit_execve /@p[tid]/ { printf("
+        + row.format(name="execve", ret="args->ret", a="0", b="0", s='""') + "); }",
+    ]
+    for trace, (name, path, a, b) in CALLS.items():
+        if not os.path.isdir(f"{events}/sys_enter_{trace}"):
+            continue
+        na, nb = (f"args->{a}" if a else "0"), (f"args->{b}" if b else "0")
+        if path:
+            out.append(f"tracepoint:syscalls:sys_enter_{trace} /@p[tid]/ "
+                       f"{{ @s[tid] = args->{path}; @a[tid] = {na}; @b[tid] = {nb}; }}")
+            out.append(f"tracepoint:syscalls:sys_exit_{trace} /@s[tid]/ {{ printf("
+                       + row.format(name=name, ret="args->ret", a="@a[tid]", b="@b[tid]", s="str(@s[tid])")
+                       + "); delete(@s[tid]); delete(@a[tid]); delete(@b[tid]); }")
+        else:
+            out.append(f"tracepoint:syscalls:sys_enter_{trace} /@p[tid]/ "
+                       f"{{ @n[tid] = 1; @a[tid] = {na}; @b[tid] = {nb}; }}")
+            out.append(f"tracepoint:syscalls:sys_exit_{trace} /@n[tid]/ {{ printf("
+                       + row.format(name=name, ret="args->ret", a="@a[tid]", b="@b[tid]", s='""')
+                       + "); delete(@n[tid]); delete(@a[tid]); delete(@b[tid]); }")
+    out.append("END { clear(@p); clear(@s); clear(@n); clear(@a); clear(@b); }")
+    return "\n".join(out) + "\n"
+
+
+def _root() -> list[str] | None:
+    """How to run a command as root, or None if that is not possible without a password."""
+    if os.geteuid() == 0:
+        return []
+    if shutil.which("sudo"):
+        try:
+            if subprocess.run(["sudo", "-n", "true"], capture_output=True, timeout=10).returncode == 0:
+                return ["sudo", "-n"]
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return None
+
+
+def available() -> bool:
+    """Whether a session can be attempted here. Only starting one tells for sure: see `works`."""
+    return bool(shutil.which("bpftrace")) and os.path.isdir(EVENTS) and _root() is not None
+
+
+def works() -> bool:
+    """Starts a session for a moment."""
+    if not available():
+        return False
+    try:
+        session = Session()
+        session.stop()
+        session.close()
+        return session.sound
+    except (OSError, RuntimeError):
+        return False
+
+
+class Session:
+    """A running bpftrace, and the file it writes."""
+
+    def __init__(self, timeout: float = 60.0):
+        self.mark = "/.ichnos-" + os.urandom(8).hex()
+        self.dir = tempfile.mkdtemp(prefix="ichnos-ebpf-")
+        self.trace = os.path.join(self.dir, "trace")
+        script = os.path.join(self.dir, "program.bt")
+        Path(script).write_text(program(self.mark))
+        env = ["BPFTRACE_MAX_STRLEN=%d" % STRLEN, "BPFTRACE_PERF_RB_PAGES=8192", "BPFTRACE_MAX_MAP_KEYS=65536"]
+        self.err = open(os.path.join(self.dir, "stderr"), "w+")
+        self.process = subprocess.Popen([*(_root() or []), "env", *env, "bpftrace", "-o", self.trace, script],
+                                        stdout=subprocess.DEVNULL, stderr=self.err, stdin=subprocess.DEVNULL)
+        self.sound = True
+        deadline = time.time() + timeout
+        while True:
+            try:
+                with open(self.trace, errors="replace") as f:
+                    if "READY" in f.read(4096):
+                        break
+            except OSError:
+                pass
+            if self.process.poll() is not None or time.time() > deadline:
+                self.process.kill()
+                raise RuntimeError("bpftrace did not start: " + self._stderr()[-500:])
+            time.sleep(0.02)
+
+    def _stderr(self) -> str:
+        self.err.seek(0)
+        return self.err.read()
+
+    def wrap(self, index: int, argv: list[str]) -> list[str]:
+        """The command, preceded by the request to be watched as unit `index`."""
+        return ["/bin/sh", "-c", f'cd {self.mark}/{index} 2>/dev/null; exec "$@"', "ichnos", *argv]
+
+    def stop(self) -> None:
+        try:
+            os.chdir(self.mark + "/exit")
+        except OSError:
+            pass
+        try:
+            self.process.wait(60)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.sound = False
+        text = self._stderr()
+        if "ost " in text and "event" in text:  # "Lost N events": the trace has holes
+            self.sound = False
+
+    def close(self) -> None:
+        self.err.close()
+        if not os.environ.get("ICHNOS_KEEP_TRACE"):
+            shutil.rmtree(self.dir, ignore_errors=True)
+
+    def footprints(self, units: dict[int, str], root: str, snapshot, strict_stat: bool = False,
+                   jobs: int = 0) -> dict[int, "Footprint"]:
+        """The footprint of each unit (index -> working directory) that was traced without doubt."""
+        if not self.sound:
+            return {}
+        return footprints(self.trace, self.mark, units, root, snapshot, strict_stat, jobs, self.dir)
+
+
+def _fields(line: str) -> tuple | None:
+    parts = line.rstrip("\n").split("\t", 8)
+    if len(parts) != 9:
+        return None
+    try:
+        return (int(parts[0]), int(parts[1]), int(parts[2]), parts[3], int(parts[4]), int(parts[5]),
+                int(parts[6]), parts[7], parts[8])
+    except ValueError:
+        return None
+
+
+def owners(trace: str, mark: str) -> dict[int, int] | None:
+    """Which unit each thread belongs to. None if a thread id was used twice: nothing can be told then.
+
+    bpftrace writes one buffer per processor, so lines are not in order: a child may speak before
+    the fork that made it is seen. Hence a first pass over the forks alone, sorted by time.
+    """
+    links = []
+    with open(trace, errors="surrogateescape") as lines:
+        for line in lines:
+            if "\tfork\t" in line or "\tmark\t" in line:
+                event = _fields(line)
+                if event and event[3] in ("fork", "mark"):
+                    links.append(event)
+    links.sort()
+    owner: dict[int, int] = {}
+    for _ts, _pid, tid, name, ret, _a, _b, _comm, text in links:
+        if name == "mark":
+            try:
+                unit = int(text[len(mark) + 1:])
+            except ValueError:
+                continue
+            if owner.get(tid, unit) != unit:
+                return None
+            owner[tid] = unit
+        elif tid in owner:
+            if owner.get(ret, owner[tid]) != owner[tid]:
+                return None
+            owner[ret] = owner[tid]
+    return owner
+
+
+_work: dict = {}  # shared with the worker processes, which are forked
+
+
+def _route(part: tuple[int, int, int]) -> None:
+    """Copies the lines of one stretch of the trace into one file per unit."""
+    number, start, end = part
+    owner, folder = _work["owner"], _work["folder"]
+    buckets: dict[int, list[bytes]] = {}
+    with open(_work["trace"], "rb") as f:
+        if start:
+            f.seek(start - 1)
+            f.readline()  # the line that straddles the boundary belongs to the previous stretch
+        while f.tell() < end:
+            line = f.readline()
+            if not line:
+                break
+            cut = line.split(b"\t", 3)
+            if len(cut) == 4 and cut[2].isdigit():
+                unit = owner.get(int(cut[2]))
+                if unit is not None:
+                    buckets.setdefault(unit, []).append(line)
+    for unit, lines in buckets.items():
+        with open(os.path.join(folder, f"{unit}.{number}"), "wb") as out:
+            out.writelines(lines)
+
+
+def _build(unit: int):
+    from .footprint import Builder, lexists
+
+    events = []
+    for number in range(_work["parts"]):
+        try:
+            with open(os.path.join(_work["folder"], f"{unit}.{number}"), errors="surrogateescape") as lines:
+                for line in lines:
+                    event = _fields(line)
+                    if event is None:
+                        return unit, None  # a line that does not parse: a path with a line break in it
+                    events.append(event)
+        except FileNotFoundError:
+            continue
+    if not events:
+        return unit, None
+    events.sort()
+    builder = Builder(_work["root"], _work["units"][unit], _work["strict_stat"])
+    for call in calls(events, _work["units"][unit]):
+        if call is None:
+            return unit, None
+        builder.feed(call)
+    return unit, builder.build(_work["snapshot"], lexists(_work["root"])).to_json()
+
+
+def footprints(trace: str, mark: str, units: dict[int, str], root: str, snapshot, strict_stat: bool = False,
+               jobs: int = 0, scratch: str | None = None):
+    """Reads a session's trace on every processor: first sorted out per unit, then one unit at a time."""
+    import multiprocessing
+
+    from .footprint import Footprint
+
+    owner = owners(trace, mark)
+    if owner is None:
+        return {}
+    jobs = jobs or os.cpu_count() or 1
+    folder = tempfile.mkdtemp(prefix="units-", dir=scratch)
+    size = os.path.getsize(trace)
+    step = max(size // jobs + 1, 1 << 20)
+    parts = [(n, start, min(start + step, size)) for n, start in enumerate(range(0, size, step))]
+    _work.update(trace=trace, owner=owner, folder=folder, parts=len(parts), root=root, units=units,
+                 snapshot=snapshot, strict_stat=strict_stat)
+    try:
+        with multiprocessing.get_context("fork").Pool(jobs) as pool:
+            pool.map(_route, parts)
+            built = pool.map(_build, sorted(units), chunksize=4)
+    finally:
+        _work.clear()
+        shutil.rmtree(folder, ignore_errors=True)
+    return {unit: Footprint.from_json(data) for unit, data in built if data is not None}
+
+
+def _quote(text: str) -> str:
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+
+
+def _flags(value: int) -> str:
+    names = ["O_WRONLY"] if value & 3 == os.O_WRONLY else ["O_RDWR"] if value & 3 == os.O_RDWR else ["O_RDONLY"]
+    for name in ("O_CREAT", "O_DIRECTORY", "O_PATH"):
+        if value & getattr(os, name, 0):
+            names.append(name)
+    return "|".join(names)
+
+
+def _result(ret: int) -> str:
+    return str(ret) if ret >= 0 else f"-1 {errno.errorcode.get(-ret, 'E' + str(-ret))}"
+
+
+def calls(events: list[tuple], cwd: str) -> Iterator[Call | None]:
+    """Turns the events of one unit into calls written the way strace writes them.
+
+    Yields None for something that cannot be told for sure: the unit must then not be remembered.
+    """
+    fds: dict[int, dict[int, str]] = {}  # process -> descriptor -> path
+    cwds: dict[int, str] = {}
+    trying: dict[int, str] = {}  # thread -> the program it is about to become
+    for _ts, pid, tid, name, ret, a, b, comm, text in events:
+        table = fds.setdefault(pid, {})
+        here = cwds.setdefault(pid, cwd)
+
+        def fd(number: int) -> str:
+            return f"{number}<{table[number]}>" if number in table else str(number)
+
+        if name == "mark":
+            continue
+        if name == "exec":
+            trying[tid] = text
+            continue
+        if name == "execve":
+            text = trying.pop(tid, "")
+        if name == "fork":
+            if ret not in fds:  # a thread shares its process's table, a new process gets a copy
+                fds[ret] = dict(table)
+                cwds[ret] = here
+            yield Call(tid, comm, "clone", [], str(ret))
+            continue
+        if name == "close":
+            table.pop(a, None)
+            continue
+        if name == "close_range":
+            for number in [n for n in table if a <= n <= (b if b >= 0 else 1 << 31)]:
+                del table[number]
+            continue
+        if name in ("dup", "dup2", "fcntl"):
+            new = ret if name != "dup2" else b
+            if ret >= 0 and (name != "fcntl" or b in (F_DUPFD, F_DUPFD_CLOEXEC)):
+                if a in table:
+                    table[new] = table[a]
+                else:
+                    table.pop(new, None)
+            continue
+        if name in ("getdents", "getdents64", "fchdir"):
+            if name == "fchdir" and ret == 0:
+                if a not in table:
+                    yield None
+                    continue
+                cwds[pid] = table[a]
+            yield Call(tid, comm, name, [fd(a)], _result(ret))
+            continue
+        if name == "sendfile":
+            yield Call(tid, comm, name, [fd(a), fd(b)], _result(ret))
+            continue
+        if name == "copy_file_range":
+            yield Call(tid, comm, name, [fd(a), "NULL", fd(b)], _result(ret))
+            continue
+        # The rest take a path.
+        if len(text.encode("utf-8", "surrogateescape")) >= STRLEN - 1:
+            yield None  # cut short by bpftrace
+            continue
+        if text == "":
+            if name == "execve":
+                yield None
+            continue  # about an open descriptor (AT_EMPTY_PATH), already seen when it was opened
+        at = name in AT_NAMES
+        if text.startswith("/"):
+            path = text
+        elif at and a != AT_FDCWD:
+            if a not in table:
+                yield None
+                continue
+            path = posixpath.join(table[a], text)
+        else:
+            path = posixpath.join(here, text)
+        path = posixpath.normpath(path)
+        if name == "chdir":
+            if ret == 0:
+                cwds[pid] = path
+            continue
+        if name == "execve":
+            if ret == 0:
+                # What the new program does not inherit is unknown: forget every descriptor.
+                table.clear()
+            yield Call(tid, comm, name, [_quote(path)], _result(ret))
+            continue
+        result = _result(ret)
+        if name in ("open", "openat", "openat2"):
+            flags = _flags(a if name == "open" else b) if name != "openat2" else "O_RDONLY"
+            if name == "openat2":
+                yield None  # its flags are in a structure this tracer does not read
+                continue
+            if ret >= 0:
+                table[ret] = path
+                result = f"{ret}<{path}>"
+            args = [_quote(path), flags] if name == "open" else [f"AT_FDCWD<{here}>", _quote(path), flags]
+            yield Call(tid, comm, name, args, result)
+            continue
+        yield Call(tid, comm, name, [f"AT_FDCWD<{here}>", _quote(path)] if at else [_quote(path)], result)
