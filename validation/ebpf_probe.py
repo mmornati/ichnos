@@ -21,9 +21,12 @@ for i in range(int(sys.argv[1]) if len(sys.argv) > 1 else 6):
     print(f"start {started:.2f}s stop {stopped:.2f}s sound={session.sound} exited-before-stop={early} "
           f"exit-code={session.process.returncode} strlen={session.strlen} events={events} stderr={said[-3:]}")
     if i == 0:
+        last = None
         for line in open(session.trace, errors="replace"):
-            if not line.startswith("READY-"):
-                print("   ", line.rstrip()[:160])
-        other = [line for line in session._stderr().splitlines() if "WARNING" in line and "discarded" not in line]
-        print("    warnings:", other[:5])
+            short = line.rstrip()[:90]
+            if short != last:
+                print("   ", short)
+            last = short
+        print("    stderr:", [line for line in session._stderr().splitlines() if "discarded" not in line and "~~" not in line and not line.startswith("tracepoint")][:8])
+        print("    wrap:", session.wrap(0, ["cat"])[:3])
     session.close()
