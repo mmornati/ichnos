@@ -1,0 +1,78 @@
+name: Ichnos
+description: Runs commands, skipping the ones whose last passing run read nothing that has changed since.
+branding:
+  icon: fast-forward
+  color: gray-dark
+
+inputs:
+  run:
+    description: >
+      Shell script to run. Use `ichnos run --id NAME -- command` or `ichnos batch` inside it:
+      a plain command is run as usual and never skipped.
+    required: true
+  signing-key:
+    description: Secret used to sign remembered runs. With it, unsigned ones are ignored.
+    required: false
+    default: ""
+  publish:
+    description: >
+      Share what this job remembered through `refs/ichnos/memo`: `auto` (not for pull requests
+      from forks), `always` or `never`. Needs `contents: write` and the checkout's credentials.
+    required: false
+    default: auto
+  remote:
+    description: Git remote that holds the shared memory.
+    required: false
+    default: origin
+  working-directory:
+    description: Where to run the script.
+    required: false
+    default: "."
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Ichnos
+      shell: bash
+      env:
+        ICHNOS_HOME: ${{ github.action_path }}
+      run: |
+        command -v strace >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq strace; }
+        bin="$RUNNER_TEMP/ichnos-bin"
+        mkdir -p "$bin"
+        # A wrapper, not `pip install`: nothing is added to the project's own Python environment.
+        printf '%s\n' '#!/bin/sh' \
+          "exec python3 -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); from ichnos.cli import main; sys.exit(main())' '$ICHNOS_HOME/src' \"\$@\"" \
+          > "$bin/ichnos"
+        chmod +x "$bin/ichnos"
+        echo "$bin" >> "$GITHUB_PATH"
+        "$bin/ichnos" doctor || echo "::warning::Ichnos cannot trace on this runner: everything runs, nothing is skipped."
+
+    - name: Fetch the shared memory
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        ICHNOS_REMOTE: ${{ inputs.remote }}
+      run: ichnos memo pull --remote "$ICHNOS_REMOTE" || echo "::warning::Ichnos could not fetch the shared memory."
+
+    - name: Run
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        ICHNOS_SIGNING_KEY: ${{ inputs.signing-key }}
+        ICHNOS_SCRIPT: ${{ inputs.run }}
+      run: |
+        script="$RUNNER_TEMP/ichnos-run.sh"
+        printf '%s\n' "$ICHNOS_SCRIPT" > "$script"
+        bash --noprofile --norc -eo pipefail "$script"
+
+    - name: Publish the shared memory
+      if: >-
+        always() && (inputs.publish == 'always' || (inputs.publish == 'auto' &&
+        (github.event_name != 'pull_request' ||
+        github.event.pull_request.head.repo.full_name == github.repository)))
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        ICHNOS_REMOTE: ${{ inputs.remote }}
+      run: ichnos memo push --remote "$ICHNOS_REMOTE" || echo "::warning::Ichnos could not publish the shared memory (does the job have 'contents: write'?)."

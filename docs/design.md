@@ -112,7 +112,6 @@ Whoever can write the memory can make CI skip a test, so writing it is as sensit
 
 ## Not built yet
 
-- A GitHub Action wrapping pull, run and push.
 - Test-runner adapters that split a suite into units (`unittest` classes, `pytest` files).
 - Running the affected tests first when nothing can be skipped.
 - A lighter tracer than `strace`, and anything for macOS.

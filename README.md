@@ -6,7 +6,7 @@ Ichnos skips a CI command when nothing it read last time has changed. Nobody wri
 path filter: Ichnos watches which files a command opens, lists and looks for, and remembers that
 set next to the passing result.
 
-Status: early prototype, validated on two repositories in a container, not yet on a hosted runner.
+Status: early prototype, validated on two repositories in a container.
 See [the design](docs/design.md) and [what was measured](docs/findings.md).
 
 ```bash
@@ -32,3 +32,28 @@ ichnos batch units.json
 Only the classes whose footprint changed run again. `ichnos estimate` replays your git history to
 predict the saving before you change any workflow, and `ichnos memo pull` / `push` share the
 results between CI runs through a ref on your own git remote.
+
+## In GitHub Actions
+
+```yaml
+permissions:
+  contents: write   # to publish the shared memory, a ref outside your branches
+
+steps:
+  - uses: actions/checkout@v7
+  - uses: mmornati/ichnos@main
+    with:
+      signing-key: ${{ secrets.ICHNOS_SIGNING_KEY }}
+      run: |
+        ichnos run --id lint -- ruff check .
+        ichnos run --id tests -- pytest
+```
+
+The action installs `strace`, fetches what earlier runs remembered, runs the script and publishes
+what this run learned. A run on `main` right after a merge then skips whatever the pull request
+already ran on the same files.
+
+Keep one scheduled workflow that passes `--no-skip`: it catches what tracing cannot see (the
+network, tool versions) and flaky tests. Whoever can write the shared memory can make CI skip a
+test: read [the trust section](docs/design.md#trust) before using this on a repository that takes
+pull requests from people you do not know.
