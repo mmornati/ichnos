@@ -7,6 +7,7 @@ matches the files at hand, so a stale or foreign record can cause a re-run but n
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
 import platform
@@ -36,9 +37,27 @@ class Unit:
         return hashlib.sha256(blob.encode()).hexdigest()
 
 
+def _signature(key: str, unit_key: str, body: dict) -> str:
+    message = unit_key + json.dumps(body, sort_keys=True)
+    return hmac.new(key.encode(), message.encode(), hashlib.sha256).hexdigest()
+
+
 class Store:
-    def __init__(self, path: Path):
+    """With a signing key (ICHNOS_SIGNING_KEY), only records signed with it are believed.
+
+    Set the key as a CI secret in the jobs allowed to publish results. A job that cannot read the
+    secret, such as a pull request from a fork, can then neither forge a pass nor reuse one.
+    """
+
+    def __init__(self, path: Path, signing_key: str | None = None):
         self.path = Path(path)
+        self.signing_key = signing_key if signing_key is not None else os.environ.get("ICHNOS_SIGNING_KEY") or None
+
+    def _trusted(self, unit: Unit, record: dict) -> bool:
+        if not self.signing_key:
+            return True
+        expected = _signature(self.signing_key, unit.key(), record.get("footprint", {}))
+        return hmac.compare_digest(expected, str(record.get("signature", "")))
 
     def _dir(self, unit: Unit) -> Path:
         key = unit.key()
@@ -59,6 +78,8 @@ class Store:
         """A record whose footprint still holds, or the reasons the newest one does not."""
         why: list[str] = []
         for record in self.records(unit):
+            if not self._trusted(unit, record):
+                continue
             try:
                 changes = Footprint.from_json(record["footprint"]).changes(snapshot, limit=5)
             except (KeyError, TypeError, AttributeError):
@@ -78,6 +99,8 @@ class Store:
             marker.write_text("*\n")  # keeps the memory out of `git status` and of commits
         record = {"unit": unit.id, "created": time.time(), "seconds": round(seconds, 3), "source": source,
                   "footprint": body}
+        if self.signing_key:
+            record["signature"] = _signature(self.signing_key, unit.key(), body)
         target = folder / f"{digest}.json"
         tmp = folder / f".{digest}.{os.getpid()}.tmp"
         tmp.write_text(json.dumps(record, sort_keys=True))

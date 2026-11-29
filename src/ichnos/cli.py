@@ -120,6 +120,32 @@ def cmd_explain(args) -> int:
     return 0
 
 
+def cmd_estimate(args) -> int:
+    from .estimate import newest_records, replay
+
+    root, store = _setup(args)
+    records = newest_records(store.path)
+    if not records:
+        print("ichnos: the memory is empty. Run the units once under ichnos first.", file=sys.stderr)
+        return 1
+    result = replay(root, records, args.commits, args.rev)
+    if args.json:
+        print(json.dumps(result, indent=1))
+        return 0
+    if not result["commits"]:
+        print("ichnos: not enough history to replay")
+        return 1
+    print(f"Replayed the last {result['commits']} commits of the main line against {result['units']} remembered "
+          f"units ({result['seconds_per_full_run']}s of work per full run).")
+    print(f"Work still run per commit: {result['mean_share_run']:.0%} on average, "
+          f"{result['median_share_run']:.0%} for the median commit, {result['p90_share_run']:.0%} at the 90th "
+          "percentile.")
+    print(f"{result['commits_running_nothing']} commits would run nothing, "
+          f"{result['commits_running_90_percent_or_more']} would run 90% or more.")
+    print("This is an estimate: today's footprints are applied to past commits.")
+    return 0
+
+
 def cmd_memo(args) -> int:
     from . import memo
 
@@ -173,6 +199,14 @@ def main(argv: list[str] | None = None) -> int:
     explain.add_argument("--show", action="store_true", help="list everything it depends on")
     explain.add_argument("command", nargs=argparse.REMAINDER)
     explain.set_defaults(func=cmd_explain)
+
+    estimate = sub.add_parser("estimate", help="replay git history to say how much would have been skipped")
+    estimate.add_argument("--commits", type=int, default=100)
+    estimate.add_argument("--rev", default="HEAD")
+    estimate.add_argument("--json", action="store_true")
+    estimate.add_argument("--root")
+    estimate.add_argument("--store")
+    estimate.set_defaults(func=cmd_estimate)
 
     memo = sub.add_parser("memo", help="share the memory through the git remote (refs/ichnos/memo)")
     memo.add_argument("action", choices=["pull", "push"])

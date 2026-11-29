@@ -67,6 +67,33 @@ class TestSharedMemory(unittest.TestCase):
         self.assertIn("refs/ichnos/memo", git(self.remote, "for-each-ref"))
         self.assertEqual(git(self.remote, "rev-list", "--count", "refs/ichnos/memo").strip(), "1")
 
+    def test_with_a_signing_key_only_signed_records_are_believed(self):
+        one = self.clones[0]
+        snap = Snapshot.worktree(one)
+        unit, fp = Unit("u", ["true"]), Footprint(files={"a.txt": snap.files["a.txt"]})
+        path = one / ".ichnos/memo"
+        Store(path, signing_key="").put(unit, fp, 1.0)  # unsigned, as a forger without the key would
+        self.assertIsNotNone(Store(path, signing_key="").find(unit, snap)[0])
+        self.assertIsNone(Store(path, signing_key="secret").find(unit, snap)[0])
+        Store(path, signing_key="secret").put(unit, fp, 1.0)
+        self.assertIsNotNone(Store(path, signing_key="secret").find(unit, snap)[0])
+        self.assertIsNone(Store(path, signing_key="other").find(unit, snap)[0])
+        # A signature cannot be moved to another unit.
+        self.assertIsNone(Store(path, signing_key="secret").find(Unit("u", ["false"]), snap)[0])
+
+    def test_a_hostile_shared_memory_cannot_write_outside_the_store(self):
+        import os
+        one, two = self.clones
+        self.remember(one, "u1")
+        store = one / ".ichnos/memo"
+        os.symlink("/tmp", store / "escape")
+        (store / "notes.txt").write_text("not a record")
+        memo.push(one, store)
+        self.assertEqual(memo.pull(two, two / ".ichnos/memo"), 1)
+        got = sorted(p.name for p in (two / ".ichnos/memo").iterdir())
+        self.assertNotIn("escape", got)
+        self.assertNotIn("notes.txt", got)
+
     def test_pulling_when_nothing_was_shared_is_not_an_error(self):
         two = self.clones[1]
         self.assertEqual(memo.pull(two, two / ".ichnos/memo"), 0)

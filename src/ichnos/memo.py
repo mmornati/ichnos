@@ -8,11 +8,13 @@ does not grow with time: each push replaces the previous one.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import tempfile
 from pathlib import Path
 
 REF = "refs/ichnos/memo"
+RECORD = re.compile(r"^[0-9a-f]{2}/[0-9a-f]{64}/[0-9a-f]{24}\.json$")
 
 
 def _git(root: Path, *args: str, env: dict | None = None, check: bool = True) -> subprocess.CompletedProcess:
@@ -25,12 +27,29 @@ def pull(root: Path, store: Path, remote: str = "origin") -> int:
     fetched = _git(root, "fetch", "--quiet", "--no-tags", remote, f"+{REF}:{REF}", check=False)
     if fetched.returncode != 0:
         return 0  # nothing shared yet, or no access: an empty memory only means running everything
+    # The ref is foreign data: only plain files at the exact place a record belongs are taken,
+    # and they are written here file by file, so a link or an odd path in it can reach nothing.
+    wanted = []
+    for line in _git(root, "ls-tree", "-r", REF).stdout.splitlines():
+        meta, _, name = line.partition("\t")
+        mode, kind, sha = meta.split()
+        if mode == "100644" and kind == "blob" and RECORD.match(name):
+            wanted.append((name, sha))
+    if not wanted:
+        return 0
+    blobs = subprocess.run(["git", "-C", str(root), "cat-file", "--batch"], capture_output=True, check=True,
+                           input="".join(f"{sha}\n" for _, sha in wanted).encode()).stdout
     store.mkdir(parents=True, exist_ok=True)
-    names = _git(root, "ls-tree", "-r", "--name-only", REF).stdout.split("\n")
-    # Records are named after their content, so adding files can never overwrite a different one.
-    _git(root, "--work-tree", str(store), "checkout", REF, "--", ".",
-         env={"GIT_INDEX_FILE": os.path.join(tempfile.mkdtemp(prefix="ichnos-"), "index")})
-    return sum(1 for n in names if n.endswith(".json"))
+    for name, _sha in wanted:
+        header, blobs = blobs.split(b"\n", 1)
+        size = int(header.split()[-1])
+        body, blobs = blobs[:size], blobs[size + 1:]
+        target = store / name
+        if target.exists() or any(part.is_symlink() for part in (store, target.parent.parent, target.parent)):
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(body)
+    return len(wanted)
 
 
 def push(root: Path, store: Path, remote: str = "origin") -> int:
