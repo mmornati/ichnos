@@ -40,5 +40,5 @@ jobs:
         with:
           signing-key: ${{ secrets.ICHNOS_SIGNING_KEY }}
           run: |
-            ichnos run --id parsing -- python3 -m unittest discover -s tests -p "test_strace.py"
-            ichnos run --id snapshots -- python3 -m unittest discover -s tests -p "test_snapshot.py"
+            ichnos run --id parsing -- env PYTHONPATH=src python3 -m unittest discover -s tests -p "test_strace.py"
+            ichnos run --id snapshots -- env PYTHONPATH=src python3 -m unittest discover -s tests -p "test_snapshot.py"
