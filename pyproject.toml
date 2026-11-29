@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ichnos-ci"
+version = "0.1.0"
+description = "Skips a CI command when nothing it read last time has changed"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "Marco Mornati" }]
+
+[project.scripts]
+ichnos = "ichnos.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

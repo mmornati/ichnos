@@ -1,0 +1,157 @@
+"""Command line: `ichnos run`, `ichnos batch`, `ichnos explain`, `ichnos doctor`."""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import json
+import os
+import sys
+from pathlib import Path
+
+from . import __version__, strace
+from .footprint import Footprint
+from .runner import Outcome, run_unit
+from .snapshot import Snapshot, git_root
+from .store import Store, Unit
+
+
+def _common(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--root", help="repository root (default: the git root of the current directory)")
+    p.add_argument("--store", help="where the memory is kept (default: $ICHNOS_STORE or <root>/.ichnos/memo)")
+    p.add_argument("--strict-stat", action="store_true",
+                   help="treat a file that was only looked at (stat) as if its content had been read")
+    p.add_argument("--no-skip", action="store_true", help="always run, and still remember the result")
+
+
+def _setup(args) -> tuple[Path, Store]:
+    root = Path(args.root).resolve() if args.root else git_root(Path.cwd())
+    store = Path(args.store or os.environ.get("ICHNOS_STORE") or root / ".ichnos" / "memo")
+    return root, Store(store)
+
+
+def _say(outcome: Outcome) -> str:
+    if outcome.status == "hit":
+        return f"ichnos: skipped {outcome.id}: nothing it read has changed (saves {outcome.saved:.1f}s)"
+    text = {"pass": "passed and remembered", "fail": f"failed (exit {outcome.code})",
+            "untraced": "passed, not remembered: tracing is unavailable here",
+            "impure": "passed, not remembered"}[outcome.status]
+    why = f" [{'; '.join(outcome.why[:3])}]" if outcome.why else ""
+    return f"ichnos: {outcome.id} {text} in {outcome.seconds:.1f}s{why}"
+
+
+def cmd_run(args) -> int:
+    if not args.command:
+        print("ichnos run: no command given after --", file=sys.stderr)
+        return 2
+    root, store = _setup(args)
+    unit = Unit(args.id or " ".join(args.command), args.command, args.key, args.input, args.portable)
+    outcome = run_unit(unit, root, store, Snapshot.worktree(root), skip=not args.no_skip,
+                       strict_stat=args.strict_stat)
+    print(_say(outcome), file=sys.stderr)
+    return outcome.code
+
+
+def cmd_batch(args) -> int:
+    root, store = _setup(args)
+    specs = json.loads(Path(args.units).read_text() if args.units != "-" else sys.stdin.read())
+    units = [Unit(s["id"], s["cmd"], s.get("keys", []) + args.key, s.get("inputs", []), args.portable) for s in specs]
+    snapshot = Snapshot.worktree(root)
+    jobs = args.jobs or os.cpu_count() or 1
+
+    def one(unit: Unit) -> Outcome:
+        return run_unit(unit, root, store, snapshot, skip=not args.no_skip, strict_stat=args.strict_stat,
+                        quiet=not args.verbose)
+
+    outcomes = []
+    with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
+        for outcome in pool.map(one, units):
+            outcomes.append(outcome)
+            if outcome.status != "hit" or args.verbose:
+                print(_say(outcome), file=sys.stderr)
+    count = lambda s: sum(o.status == s for o in outcomes)
+    saved = sum(o.saved for o in outcomes)
+    print(f"ichnos: {len(outcomes)} units: {count('hit')} skipped, {count('pass')} passed, {count('fail')} failed, "
+          f"{count('untraced') + count('impure')} not remembered; about {saved:.0f}s of work skipped", file=sys.stderr)
+    if args.report:
+        Path(args.report).write_text(json.dumps([o.to_json() for o in outcomes], indent=1))
+    return 1 if count("fail") else 0
+
+
+def cmd_explain(args) -> int:
+    root, store = _setup(args)
+    unit = Unit(args.id or " ".join(args.command), args.command, args.key, args.input, args.portable)
+    records = store.records(unit)
+    if not records:
+        print(f"{unit.id}: no passing run is remembered for this exact command and keys")
+        return 1
+    snapshot = Snapshot.worktree(root)
+    footprint = Footprint.from_json(records[0]["footprint"])
+    changes = footprint.changes(snapshot)
+    print(f"{unit.id}: {len(records)} remembered run(s). The newest depends on {len(footprint.files)} files read, "
+          f"{len(footprint.exists)} paths looked at, {len(footprint.listings)} folders listed, "
+          f"{len(footprint.absent)} paths that must stay absent.")
+    if args.show:
+        for kind in ("files", "exists", "listings"):
+            for path in sorted(getattr(footprint, kind)):
+                print(f"  {kind[:-1] if kind != 'exists' else 'exists'}\t{path or '.'}")
+    print("It would be skipped now." if not changes else "It would run now, because:")
+    for change in changes[:50]:
+        print(f"  {change}")
+    return 0
+
+
+def cmd_doctor(_args) -> int:
+    caps = strace.capabilities()
+    print(f"ichnos {__version__}")
+    print(f"strace usable: {'yes' if caps['available'] else 'NO: commands will run but nothing will be remembered'}")
+    print(f"low-overhead mode (seccomp): {'yes' if caps['seccomp'] else 'no'}")
+    print(f"process names (copy tools are recognised): {'yes' if caps['comm'] else 'no'}")
+    return 0 if caps["available"] else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="ichnos", description=__doc__)
+    parser.add_argument("--version", action="version", version=__version__)
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    def unit_args(p):
+        p.add_argument("--id", help="a stable name for this unit (default: the command line)")
+        p.add_argument("--key", action="append", default=[], help="anything else the result depends on "
+                       "(a tool version, the runner image); repeatable")
+        p.add_argument("--input", action="append", default=[], help="a file or glob to depend on even if the "
+                       "command is not seen reading it; repeatable")
+        p.add_argument("--portable", action="store_true", help="share results across operating systems")
+
+    run = sub.add_parser("run", help="run a command unless its last passing run still holds")
+    _common(run); unit_args(run)
+    run.add_argument("command", nargs=argparse.REMAINDER)
+    run.set_defaults(func=cmd_run)
+
+    batch = sub.add_parser("batch", help="run many units from a JSON list of {id, cmd}")
+    _common(batch)
+    batch.add_argument("units", help="JSON file, or - for stdin")
+    batch.add_argument("--jobs", type=int, default=0)
+    batch.add_argument("--key", action="append", default=[])
+    batch.add_argument("--portable", action="store_true")
+    batch.add_argument("--report", help="write the outcome of every unit to this JSON file")
+    batch.add_argument("--verbose", action="store_true", help="show the output of the commands")
+    batch.set_defaults(func=cmd_batch)
+
+    explain = sub.add_parser("explain", help="say whether a unit would be skipped, and why not")
+    _common(explain); unit_args(explain)
+    explain.add_argument("--show", action="store_true", help="list everything it depends on")
+    explain.add_argument("command", nargs=argparse.REMAINDER)
+    explain.set_defaults(func=cmd_explain)
+
+    doctor = sub.add_parser("doctor", help="check that tracing works on this machine")
+    doctor.set_defaults(func=cmd_doctor)
+
+    args = parser.parse_args(argv)
+    if getattr(args, "command", None) and args.command[0] == "--":
+        args.command = args.command[1:]
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

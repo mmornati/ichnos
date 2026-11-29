@@ -1,0 +1,174 @@
+"""End to end, on a throwaway repository. Needs Linux with a usable strace."""
+
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from ichnos import strace
+
+SRC = str(Path(__file__).resolve().parents[1] / "src")
+
+
+def git(root, *args):
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.org", *args],
+                   check=True, capture_output=True)
+
+
+@unittest.skipUnless(strace.capabilities()["available"], "strace cannot trace here")
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name).resolve() / "repo"
+        self.root.mkdir()
+        git(self.root, "init", "-q")
+        self.write("data/a.txt", "a")
+        self.write("data/b.txt", "b")
+        self.write("other/c.txt", "c")
+        self.write("lib/mod.py", "VALUE = 1\n")
+        self.write(".gitignore", "__pycache__/\nout/\n")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm", "one")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write(self, rel, text):
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def run_unit(self, *command, cwd=None, extra=()):
+        """Returns "skipped", "ran" or "failed"."""
+        env = dict(os.environ, PYTHONPATH=SRC)
+        proc = subprocess.run([sys.executable, "-m", "ichnos", "run", "--id", "u", *extra, "--", *command],
+                              cwd=cwd or self.root, env=env, capture_output=True, text=True)
+        if proc.returncode:
+            return "failed"
+        self.assertIn("ichnos:", proc.stderr)
+        return "skipped" if "skipped" in proc.stderr else "ran"
+
+    def script(self, body):
+        return [sys.executable, "-c", body]
+
+
+class TestBasics(Case):
+    def test_skips_until_a_file_it_read_changes(self):
+        cmd = ["cat", "data/a.txt"]
+        self.assertEqual(self.run_unit(*cmd), "ran")
+        self.assertEqual(self.run_unit(*cmd), "skipped")
+        self.write("data/b.txt", "edited")
+        self.write("other/new.txt", "new")
+        self.assertEqual(self.run_unit(*cmd), "skipped")
+        self.write("data/a.txt", "edited")
+        self.assertEqual(self.run_unit(*cmd), "ran")
+        self.assertEqual(self.run_unit(*cmd), "skipped")
+
+    def test_a_revert_is_skipped_again(self):
+        cmd = ["cat", "data/a.txt"]
+        self.run_unit(*cmd)
+        self.write("data/a.txt", "edited")
+        self.assertEqual(self.run_unit(*cmd), "ran")
+        self.write("data/a.txt", "a")
+        self.assertEqual(self.run_unit(*cmd), "skipped")
+
+    def test_a_failing_command_is_never_remembered(self):
+        cmd = ["sh", "-c", "cat data/a.txt; exit 3"]
+        self.assertEqual(self.run_unit(*cmd), "failed")
+        self.assertEqual(self.run_unit(*cmd), "failed")
+
+    def test_listing_a_folder_depends_on_its_entries(self):
+        cmd = ["ls", "data"]
+        self.run_unit(*cmd)
+        self.write("data/a.txt", "content does not matter to ls")
+        self.assertEqual(self.run_unit(*cmd), "skipped")
+        self.write("data/new.txt", "new")
+        self.assertEqual(self.run_unit(*cmd), "ran")
+
+    def test_a_new_folder_reruns_whoever_listed_its_parent(self):
+        cmd = self.script("import glob; print(glob.glob('data/*/x.txt'))")
+        self.run_unit(*cmd)
+        self.write("data/sub/x.txt", "x")
+        self.assertEqual(self.run_unit(*cmd), "ran")
+
+    def test_a_file_looked_for_and_missing_must_stay_missing(self):
+        cmd = ["sh", "-c", "test -e data/optional.txt || echo none"]
+        self.run_unit(*cmd)
+        self.assertEqual(self.run_unit(*cmd), "skipped")
+        self.write("data/optional.txt", "now here")
+        self.assertEqual(self.run_unit(*cmd), "ran")
+
+    def test_relative_paths_after_chdir_and_in_children(self):
+        cmd = self.script("import os, subprocess; os.chdir('data'); subprocess.run(['cat', 'a.txt'], check=True)")
+        self.run_unit(*cmd)
+        self.assertEqual(self.run_unit(*cmd), "skipped")
+        self.write("data/a.txt", "edited")
+        self.assertEqual(self.run_unit(*cmd), "ran")
+
+    def test_python_imports_survive_bytecode_caching(self):
+        cmd = self.script("import sys; sys.path.insert(0, 'lib'); import mod; assert mod.VALUE")
+        self.assertEqual(self.run_unit(*cmd), "ran")  # writes lib/__pycache__
+        self.assertEqual(self.run_unit(*cmd), "skipped")
+        self.write("other/c.txt", "edited")
+        self.assertEqual(self.run_unit(*cmd), "skipped")
+        self.write("lib/mod.py", "VALUE = 2\n")
+        self.assertEqual(self.run_unit(*cmd), "ran")
+        self.write("lib/mod.py", "VALUE = 0\n")
+        self.assertEqual(self.run_unit(*cmd), "failed")
+
+    def test_a_run_that_edits_its_own_input_is_not_remembered(self):
+        cmd = ["sh", "-c", "cat data/a.txt; echo more >> data/a.txt"]
+        self.assertEqual(self.run_unit(*cmd), "ran")
+        self.assertEqual(self.run_unit(*cmd), "ran")
+
+    def test_a_declared_input_and_a_key_both_count(self):
+        cmd = ["true"]
+        self.run_unit(*cmd, extra=("--input", "other/c.txt", "--key", "v1"))
+        self.assertEqual(self.run_unit(*cmd, extra=("--input", "other/c.txt", "--key", "v1")), "skipped")
+        self.assertEqual(self.run_unit(*cmd, extra=("--input", "other/c.txt", "--key", "v2")), "ran")
+        self.write("other/c.txt", "edited")
+        self.assertEqual(self.run_unit(*cmd, extra=("--input", "other/c.txt", "--key", "v1")), "ran")
+
+    def test_generated_files_are_not_inputs(self):
+        cmd = ["sh", "-c", "mkdir -p out && cat data/a.txt > out/built.txt && cat out/built.txt"]
+        self.run_unit(*cmd)
+        self.assertEqual(self.run_unit(*cmd), "skipped")
+
+
+class TestCopies(Case):
+    """A sandbox copy of the repository must not make everything depend on everything."""
+
+    PY = ("import shutil, tempfile, os\n"
+          "d = tempfile.mkdtemp()\n"
+          "shutil.copytree('data', d + '/data'); shutil.copytree('other', d + '/other')\n"
+          "print(open(d + '/data/a.txt').read())\n")
+    SH = "d=$(mktemp -d); cp -r data other \"$d\"; cat \"$d/data/a.txt\""
+
+    def check(self, cmd, lists=False):
+        self.assertEqual(self.run_unit(*cmd), "ran")
+        self.assertEqual(self.run_unit(*cmd), "skipped")
+        self.write("data/b.txt", "copied but never read")
+        self.assertEqual(self.run_unit(*cmd), "skipped")
+        self.write("other/new.txt", "copied but its folder is never listed")
+        self.assertEqual(self.run_unit(*cmd), "ran" if lists else "skipped")
+        self.write("data/a.txt", "read through the copy")
+        self.assertEqual(self.run_unit(*cmd), "ran")
+
+    def test_python_copytree(self):
+        self.check(self.script(self.PY))
+
+    def test_cp(self):
+        self.check(["sh", "-c", self.SH])
+
+    def test_listing_the_copy_depends_on_the_original_folder(self):
+        self.check(self.script(self.PY + "print(os.listdir(d + '/other'))\n"), lists=True)
+
+    def test_a_copy_of_a_copy(self):
+        self.check(["sh", "-c", "d=$(mktemp -d); cp -r data other \"$d\"; cp -r \"$d/data\" \"$d/again\"; "
+                                "cat \"$d/again/a.txt\""])
+
+
+if __name__ == "__main__":
+    unittest.main()
