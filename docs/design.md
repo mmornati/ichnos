@@ -45,6 +45,12 @@ visible file instead of a traced footprint. Such a result is reused only on iden
 the merge commit of a pull request that `main` did not move under, or a re-run. It is the
 fallback for what `strace` cannot follow (a docker build happens in the daemon) or slows too much.
 
+`ichnos passed-in-pull-request` answers the same question from GitHub's own run results
+instead of the shared memory: the commit must be the merge of a pull request whose last commit
+has the same git tree, and the named jobs must have succeeded, not been skipped, in a successful
+run of the same workflow on that commit. It needs no write access and trusts nothing a pull
+request could write.
+
 ### Known gaps
 
 | Not tracked | What to do |
