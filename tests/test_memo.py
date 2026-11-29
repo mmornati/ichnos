@@ -75,6 +75,22 @@ class TestSharedMemory(unittest.TestCase):
         self.assertIsNotNone(record)  # signed by the job that took it
         self.assertEqual(memo.take(Path(self.tmp.name) / "nothing", one / ".ichnos/memo"), 0)
 
+    def test_what_is_handed_over_must_be_about_the_files_at_hand(self):
+        one, two = self.clones
+        snap = Snapshot.worktree(two)
+        store = Store(two / ".ichnos/memo")
+        store.put(Unit("empty", ["true"]), Footprint(), 1.0)  # a pass that would hold for ever
+        store.put(Unit("other", ["true"]), Footprint(files={"a.txt": "0" * 40}), 1.0)  # about other files
+        store.put(Unit("good", ["true"]), Footprint(files={"a.txt": snap.files["a.txt"]}), 1.0)
+        store.put(Unit("flaky", ["true"]), Footprint(), 1.0, status="flaky")  # only ever prevents a skip
+        handed = Path(self.tmp.name) / "handed"
+        self.assertEqual(memo.fresh(two, two / ".ichnos/memo", handed), 4)
+        self.assertEqual(memo.take(handed, one / ".ichnos/memo", "k", Snapshot.worktree(one)), 2)
+        mine = Store(one / ".ichnos/memo", signing_key="k")
+        self.assertIsNotNone(mine.find(Unit("good", ["true"]), Snapshot.worktree(one))[0])
+        self.assertIsNone(mine.find(Unit("empty", ["true"]), Snapshot.worktree(one))[0])
+        self.assertTrue(mine.flaky(Unit("flaky", ["true"])))
+
     def test_the_memory_stays_out_of_the_branches(self):
         one = self.clones[0]
         self.remember(one, "u1")

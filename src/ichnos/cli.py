@@ -320,7 +320,7 @@ def cmd_memo(args) -> int:
     if args.action == "fresh":
         print(f"ichnos: {memo.fresh(root, store.path, Path(args.folder))} new remembered runs left in {args.folder}")
     elif args.action == "take":
-        taken = memo.take(Path(args.folder), store.path, store.signing_key)
+        taken = memo.take(Path(args.folder), store.path, store.signing_key, Snapshot.worktree(root))
         print(f"ichnos: {taken} remembered runs taken from {args.folder}")
     elif args.action == "pull":
         print(f"ichnos: {memo.pull(root, store.path, args.remote)} remembered runs fetched from {args.remote}")

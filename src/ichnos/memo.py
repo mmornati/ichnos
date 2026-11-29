@@ -69,16 +69,22 @@ def fresh(root: Path, store: Path, folder: Path) -> int:
     return count
 
 
-def take(source: Path, store: Path, signing_key: str | None = None) -> int:
+def take(source: Path, store: Path, signing_key: str | None = None, snapshot=None) -> int:
     """Adds to the memory the records another job left in a folder. Returns how many were new.
 
     For a job that runs code with read access only: it hands its records over as files, and a job
     that runs nothing else publishes them. Like the shared ref, the folder is foreign data: only
     plain record files at the place a record belongs are taken. With a signing key they are signed
     here, so the job that ran the code needs neither the key nor write access.
+
+    Signing what another job wrote is vouching for it, so with a snapshot of the files at hand a
+    record is only taken if it is about those very files, and a pass that depends on no file at
+    all is refused: it would be skipped for ever. What is left is what tracing always trusts, that
+    the job which ran the command reported what it read.
     """
     import json
 
+    from .footprint import Footprint
     from .store import _signature, _status
 
     source, taken = Path(source), 0
@@ -95,6 +101,13 @@ def take(source: Path, store: Path, signing_key: str | None = None) -> int:
                 continue
         except (OSError, ValueError, KeyError, TypeError):
             continue
+        if snapshot is not None:
+            try:
+                footprint = Footprint.from_json(body)
+                if footprint.changes(snapshot, limit=1) or (_status(record) == "pass" and not footprint.size()):
+                    continue
+            except (TypeError, AttributeError, ValueError):
+                continue
         target = store / name
         if target.exists() or any(part.is_symlink() for part in (store, target.parent.parent, target.parent)):
             continue
