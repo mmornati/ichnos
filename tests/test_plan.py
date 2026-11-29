@@ -8,7 +8,7 @@ import unittest
 
 from ichnos.cli import verdict
 
-from test_integration import SRC, Case
+from test_integration import SRC, Case, git
 
 
 def needs(**jobs):
@@ -48,7 +48,8 @@ class TestPlan(Case):
     def setUp(self):
         super().setUp()
         self.write("units.json", json.dumps([
-            {"id": "a", "cmd": [sys.executable, "-c", "open('data/a.txt').read()"], "job": "tests"},
+            # -I -S: on some systems Python otherwise lists the current folder when it starts.
+            {"id": "a", "cmd": [sys.executable, "-I", "-S", "-c", "open('data/a.txt').read()"], "job": "tests"},
             {"id": "b", "cmd": "cat data/b.txt > /dev/null", "job": "tests"},
             {"id": "docs", "cmd": "cat other/c.txt > /dev/null"},
         ]))
@@ -103,6 +104,32 @@ class TestPlan(Case):
         self.run_all(ICHNOS_WORKFLOW_INPUT="0", **ref)
         self.write(".github/workflows/ci.yml", "on: push\n")
         self.assertEqual(self.plan(**ref)["run"], [])
+
+    def test_estimate_says_how_often_each_job_would_not_have_started(self):
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm", "units")
+        self.run_all()
+        base = subprocess.run(["git", "-C", str(self.root), "rev-parse", "HEAD"], capture_output=True,
+                              text=True).stdout.strip()
+        for path in ("README.md", "data/b.txt", "NOTES.md"):  # a pull request of three pushes
+            self.write(path, "changed")
+            git(self.root, "add", "-A")
+            git(self.root, "commit", "-qm", path)
+        head = subprocess.run(["git", "-C", str(self.root), "rev-parse", "HEAD"], capture_output=True,
+                              text=True).stdout.strip()
+        main = json.loads(self.ichnos("estimate", "--json", "--units", "units.json", "--commits", "3").stdout)
+        self.assertEqual(main["commits"], 3)
+        self.assertEqual(main["jobs"]["docs"]["skipped"], 3)
+        self.assertEqual(main["jobs"]["tests"]["skipped"], 2)  # only data/b.txt is read by a unit of it
+        pulls = json.dumps([{"number": 1, "headRefOid": head, "baseRefOid": base},
+                            {"number": 2, "headRefOid": "0" * 40, "baseRefOid": base}])
+        self.write("pulls.json", pulls)
+        got = json.loads(self.ichnos("estimate", "--json", "--units", "units.json", "--pulls", "pulls.json",
+                                     "--overhead", "2").stdout)
+        self.assertEqual((got["pushes"], got["pull_requests"], got["pull_requests_not_fetched"]), (3, 1, 1))
+        self.assertEqual(got["jobs"]["tests"], {"started": 1, "skipped": 2, "seconds": got["jobs"]["tests"]["seconds"]})
+        self.assertEqual(got["pushes_running_nothing"], 2)
+        self.assertIn("job tests", self.ichnos("estimate", "--units", "units.json", "--pulls", "pulls.json").stdout)
 
     def test_verdict_from_the_command_line(self):
         good = json.dumps(needs(plan=TestVerdict.PLAN, tests=("success", {}), docs=("skipped", {})))

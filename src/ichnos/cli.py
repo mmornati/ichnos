@@ -286,27 +286,47 @@ def cmd_units(args) -> int:
 
 
 def cmd_estimate(args) -> int:
-    from .estimate import newest_records, replay
+    from .estimate import newest_records, replay, replay_pulls
 
     root, store = _setup(args)
     records = newest_records(store.path)
     if not records:
         print("ichnos: the memory is empty. Run the units once under ichnos first.", file=sys.stderr)
         return 1
-    result = replay(root, records, args.commits, args.rev)
+    jobs = {unit.id: job for unit, job in _units(args.units, [], False)} if args.units else None
+    if args.pulls:
+        pulls = json.loads(Path(args.pulls).read_text() if args.pulls != "-" else sys.stdin.read())
+        result, what = replay_pulls(root, records, pulls, jobs, args.overhead), "pushes"
+    else:
+        result, what = replay(root, records, args.commits, args.rev, jobs, args.overhead), "commits"
     if args.json:
         print(json.dumps(result, indent=1))
         return 0
-    if not result["commits"]:
+    if not result[what]:
         print("ichnos: not enough history to replay")
         return 1
-    print(f"Replayed the last {result['commits']} commits of the main line against {result['units']} remembered "
-          f"units ({result['seconds_per_full_run']}s of work per full run).")
-    print(f"Work still run per commit: {result['mean_share_run']:.0%} on average, "
-          f"{result['median_share_run']:.0%} for the median commit, {result['p90_share_run']:.0%} at the 90th "
+    if args.pulls:
+        print(f"Replayed {result['pushes']} pushes of {result['pull_requests']} pull requests against "
+              f"{result['units']} remembered units ({result['seconds_per_full_run']}s of work per full run).")
+        if result["pull_requests_not_fetched"]:
+            print(f"{result['pull_requests_not_fetched']} pull requests were left out: their commits are not in "
+                  "this clone (git fetch origin 'refs/pull/*/head:refs/pulls/*').")
+    else:
+        print(f"Replayed the last {result['commits']} commits of the main line against {result['units']} "
+              f"remembered units ({result['seconds_per_full_run']}s of work per full run).")
+    one = "push" if args.pulls else "commit"
+    print(f"Work still run per {one}: {result['mean_share_run']:.0%} on average, "
+          f"{result['median_share_run']:.0%} for the median {one}, {result['p90_share_run']:.0%} at the 90th "
           "percentile.")
-    print(f"{result['commits_running_nothing']} commits would run nothing, "
-          f"{result['commits_running_90_percent_or_more']} would run 90% or more.")
+    print(f"{result[what + '_running_nothing']} {what} would run nothing, "
+          f"{result[what + '_running_90_percent_or_more']} would run 90% or more.")
+    if args.overhead != 1.0:
+        print(f"With what runs costing {args.overhead:g} times its time, traced: {result['net_share_saved']:.0%} "
+              "of the work is saved." if result["net_share_saved"] > 0 else
+              f"With what runs costing {args.overhead:g} times its time, traced: nothing is saved "
+              f"({-result['net_share_saved']:.0%} more work).")
+    for job, numbers in result.get("jobs", {}).items():
+        print(f"  job {job} ({numbers['seconds']}s): not started for {numbers['skipped']} of {result[what]} {what}")
     print("This is an estimate: today's footprints are applied to past commits.")
     return 0
 
@@ -425,6 +445,12 @@ def main(argv: list[str] | None = None) -> int:
     estimate.add_argument("--commits", type=int, default=100)
     estimate.add_argument("--rev", default="HEAD")
     estimate.add_argument("--json", action="store_true")
+    estimate.add_argument("--units", help="the JSON file `ichnos plan` reads: also say how often each job "
+                          "would not have started")
+    estimate.add_argument("--pulls", help="replay the pushes of pull requests instead of the main line: a JSON "
+                          "file from `gh pr list --state merged --json number,headRefOid,baseRefOid`, or -")
+    estimate.add_argument("--overhead", type=float, default=1.0, help="how much longer a traced run takes "
+                          "(1.3 with eBPF, 2 with strace), to say what is saved once that is paid")
     estimate.add_argument("--root")
     estimate.add_argument("--store")
     estimate.set_defaults(func=cmd_estimate)
