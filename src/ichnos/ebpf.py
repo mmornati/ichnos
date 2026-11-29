@@ -190,39 +190,51 @@ class Session:
         self.process = subprocess.Popen([*(_root() or []), "env", *env, "bpftrace", "-o", self.trace, script],
                                         stdout=subprocess.DEVNULL, stderr=self.err, stdin=subprocess.DEVNULL)
         self.sound = True
-        self.stopping = False
-        deadline = time.time() + timeout
-        # Each attempt also adds lines to bpftrace's output buffer, which is only written when full.
-        # The path is long on purpose: what comes back shows how long a path bpftrace carries whole.
-        ping = self.mark + "/ready/" + "." * 3000
         self.strlen = 0
-        seen: set[str] = set()
-        offset = 0
+        self._offset = 0
+        self._seen: set[str] = set()
+        deadline = time.time() + timeout
+        modern = version() >= (0, 21)
         while True:
-            for _ in range(8):
-                try:
-                    os.chdir(ping)
-                except OSError:
-                    pass
-            try:
-                with open(self.trace, "rb") as f:
-                    f.seek(offset)
-                    fresh = f.read()
-                cut = fresh.rfind(b"\n") + 1  # keep an unfinished line for the next round
-                offset += cut
-                for line in fresh[:cut].splitlines():
-                    if line.startswith(b"READY-"):
-                        seen.add(line[6:7].decode())
-                        self.strlen = max(self.strlen, len(line) - len(b"READY-A ") + 1)
-            except OSError:
-                pass
-            if seen >= {"A", "B"}:
-                break  # a path of `strlen` bytes or more was cut short
+            # bpftrace 0.21 and later say "Attached N probes" once every probe is in place. Before
+            # that, probes are attached in the reverse order of the script, so the first and the
+            # last one answering means all of them do.
+            self._ping("start")
+            attached = "Attached " in self._stderr() if modern else {"A:start", "B:start"} <= self._seen
+            if attached and {"A:start", "B:start"} & self._seen:
+                break
             if self.process.poll() is not None or time.time() > deadline:
                 self.process.kill()
                 errors = [line for line in self._stderr().splitlines() if "ERROR" in line or "rror:" in line]
                 raise RuntimeError("bpftrace did not start: " + " ".join(errors or ["no answer in time"])[-500:])
             time.sleep(0.005)
+
+    def _ping(self, token: str) -> None:
+        """Asks the session to echo `token`, and reads what it has written since the last time.
+
+        The path is long on purpose. It fills bpftrace's output buffer, which is only written when
+        full, and what comes back shows how long a path bpftrace carries whole.
+        """
+        path = f"{self.mark}/ready/{token}/" + "." * 3000
+        for _ in range(8):
+            try:
+                os.chdir(path)
+            except OSError:
+                pass
+        try:
+            with open(self.trace, "rb") as f:
+                f.seek(self._offset)
+                fresh = f.read()
+        except OSError:
+            return
+        cut = fresh.rfind(b"\n") + 1  # an unfinished line waits for the next round
+        self._offset += cut
+        head = len(self.mark) + len("/ready/")
+        for line in fresh[:cut].splitlines():
+            if line.startswith(b"READY-"):
+                echoed = line[len(b"READY-A "):]
+                self.strlen = max(self.strlen, len(echoed) + 1)  # a path this long was cut short
+                self._seen.add(line[6:7].decode() + ":" + echoed[head:].split(b"/", 1)[0].decode("ascii", "replace"))
 
     def _stderr(self) -> str:
         self.err.seek(0)
@@ -232,16 +244,30 @@ class Session:
         """The command, preceded by the request to be watched as unit `index`."""
         return ["/bin/sh", "-c", f'cd {self.mark}/unit/{index} 2>/dev/null; exec "$@"', "ichnos", *argv]
 
-    def stop(self) -> None:
+    def stop(self, timeout: float = 60.0) -> None:
+        """Ends the session once everything the units did has been written to the trace."""
         if self.process.poll() is not None:
             self.sound = False  # it ended before being asked to: what it saw is not the whole story
-        try:
-            os.chdir(self.mark + "/exit")
-        except OSError:
-            pass
-        try:
-            self.process.wait(60)
-        except subprocess.TimeoutExpired:
+        deadline = time.time() + timeout
+        # Events wait in the kernel's buffers until bpftrace reads them, and ending it drops what is
+        # left. An echo that comes back was read after everything that happened before it was asked
+        # for; a second one covers buffers that were read in the same batch as the first.
+        for token in ("drain1", "drain2"):
+            while self.sound and not {"A:" + token, "B:" + token} & self._seen:
+                self._ping(token)
+                if self.process.poll() is not None or time.time() > deadline:
+                    self.sound = False
+                time.sleep(0.002)
+        while self.process.poll() is None and time.time() < deadline:
+            try:
+                os.chdir(self.mark + "/exit")
+            except OSError:
+                pass
+            try:
+                self.process.wait(0.05)
+            except subprocess.TimeoutExpired:
+                pass
+        if self.process.poll() is None:
             self.process.kill()
             self.sound = False
         if LOST.search(self._stderr()):
