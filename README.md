@@ -83,3 +83,30 @@ and, in a job that runs once the others have passed:
 This skips the run on `main` when a pull request already passed on the same files, and re-runs of
 an unchanged commit. It needs no tracing, costs nothing at run time, and only the remembering job
 needs write access. `ichnos run --whole-tree -- command` does the same for a single command.
+
+### The run on `main` after a merge, without any shared memory
+
+When a pull request was up to date with `main`, the push that follows its merge has exactly the
+files the pull request was tested on. Ichnos can ask GitHub itself whether those jobs passed there:
+
+```yaml
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+
+steps:
+  - uses: actions/checkout@v7
+  - id: ichnos
+    if: github.event_name == 'push'
+    uses: mmornati/ichnos@main
+    with:
+      passed-in-pull-request: |
+        Unit tests
+        End-to-end
+  - if: steps.ichnos.outputs.seen != 'true'
+    run: pnpm test
+```
+
+Nothing is written anywhere, so there is no record to forge: this is the safest mode, and the one
+to start with. A job that was skipped on the pull request does not count as passed.

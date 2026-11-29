@@ -17,6 +17,18 @@ inputs:
       already passed all of them. Nothing is traced and nothing is published: read access is enough.
     required: false
     default: ""
+  passed-in-pull-request:
+    description: >
+      Names of jobs as GitHub shows them, one per line. Sets the output `seen` to `true` when this
+      commit is the merge of a pull request whose last commit has exactly the same files and
+      passed all of them there. GitHub is asked, no shared memory is involved: the job needs
+      `actions: read` and `pull-requests: read`, and nothing else.
+    required: false
+    default: ""
+  token:
+    description: Token used to ask GitHub.
+    required: false
+    default: ${{ github.token }}
   remember:
     description: >
       Names of jobs, separated by spaces, to record as passed on these exact files. Use it in a
@@ -45,7 +57,7 @@ inputs:
 outputs:
   seen:
     description: "`true` when the files at hand already passed every job named in `seen`."
-    value: ${{ steps.seen.outputs.seen }}
+    value: ${{ steps.seen.outputs.seen || steps.passed.outputs.seen }}
 
 runs:
   using: composite
@@ -67,7 +79,20 @@ runs:
         echo "$bin" >> "$GITHUB_PATH"
         [ -z "$ICHNOS_TRACES" ] || "$bin/ichnos" doctor || echo "::warning::Ichnos cannot trace on this runner, so everything runs and nothing is skipped."
 
+    - name: Did the pull request pass on the same files
+      id: passed
+      if: inputs.passed-in-pull-request != ''
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        ICHNOS_GITHUB_TOKEN: ${{ inputs.token }}
+        ICHNOS_JOBS: ${{ inputs.passed-in-pull-request }}
+      run: |
+        args=(); while IFS= read -r job; do [ -z "$job" ] || args+=(--job "$job"); done <<< "$ICHNOS_JOBS"
+        ichnos passed-in-pull-request --quiet "${args[@]}"
+
     - name: Fetch the shared memory
+      if: inputs.run != '' || inputs.seen != '' || inputs.remember != ''
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:

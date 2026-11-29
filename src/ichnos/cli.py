@@ -95,6 +95,18 @@ def cmd_seen(args) -> int:
     return 0 if seen or args.quiet else 1
 
 
+def cmd_passed(args) -> int:
+    """Asks GitHub, not the memory: did the merged pull request pass these jobs on these files."""
+    from . import checks
+    root = Path(args.root).resolve() if args.root else git_root(Path.cwd())
+    seen, why = checks.from_environment(root, args.job)
+    print(f"ichnos: {'not repeated' if seen else 'to run'}: {why}", file=sys.stderr)
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+            out.write(f"seen={'true' if seen else 'false'}\n")
+    return 0 if seen or args.quiet else 1
+
+
 def cmd_remember(args) -> int:
     root, store = _setup(args)
     snapshot = Snapshot.worktree(root)
@@ -243,6 +255,14 @@ def main(argv: list[str] | None = None) -> int:
                          "$GITHUB_OUTPUT")
         job.add_argument("--source", default="", help="where the result comes from, for the record")
         job.set_defaults(func=func)
+
+    passed = sub.add_parser("passed-in-pull-request", help="in GitHub Actions: say whether the merged pull "
+                            "request already passed these jobs on exactly these files")
+    passed.add_argument("--job", action="append", required=True, help="name of a job as GitHub shows it; "
+                        "also stands for its matrix; repeatable")
+    passed.add_argument("--root")
+    passed.add_argument("--quiet", action="store_true", help="always exit 0: read the answer from $GITHUB_OUTPUT")
+    passed.set_defaults(func=cmd_passed)
 
     batch = sub.add_parser("batch", help="run many units from a JSON list of {id, cmd}")
     _common(batch)
