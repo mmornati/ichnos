@@ -536,7 +536,7 @@ def calls(events: list[tuple], cwd: str, strlen: int = OLD_STRLEN) -> Iterator[C
             yield Call(tid, comm, name, [fd(a), "NULL", fd(b)], _result(ret))
             continue
         # The rest take a path.
-        if len(text.encode("utf-8", "surrogateescape")) >= strlen - 1:
+        if len(text) * 4 >= strlen - 1 and len(text.encode("utf-8", "surrogateescape")) >= strlen - 1:
             yield f"a path longer than {strlen - 2} bytes was cut short"
             continue
         if text == "":
