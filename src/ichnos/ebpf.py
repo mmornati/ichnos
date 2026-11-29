@@ -14,6 +14,7 @@ from __future__ import annotations
 import errno
 import os
 import posixpath
+import re
 import shutil
 import subprocess
 import tempfile
@@ -24,6 +25,7 @@ from typing import Iterable, Iterator
 from .strace import Call
 
 EVENTS = "/sys/kernel/tracing/events/syscalls"
+LOST = re.compile(r"[Ll]ost \d+ event")  # bpftrace saying that the trace has holes
 STRLEN = 200  # the longest string bpftrace 0.20 can carry
 AT_FDCWD = -100
 
@@ -81,14 +83,19 @@ def program(mark: str, events: str = EVENTS) -> str:
     """The bpftrace script, for the syscalls this kernel has."""
     known = tracepoints(events)
     row = '"%llu\\t%d\\t%d\\t{name}\\t%d\\t%d\\t%d\\t%s\\t%s\\n", nsecs, pid, tid, {ret}, {a}, {b}, comm, {s}'
-    fill = "." * 150  # bpftrace buffers its output file: these lines push READY out of the buffer
+    # bpftrace attaches its probes one after the other, in the order of the script or the reverse.
+    # The same probe is therefore written first and last: once both answer, all the others do.
+    ready = ('tracepoint:syscalls:sys_enter_chdir /strncmp(str(args->filename), "%s/ready", %d) == 0/ '
+             '{ printf("READY-%%s\\n", "%%s"); }' % (mark, len(mark) + 6))
     out = [
-        'BEGIN { printf("READY\\n"); unroll(100) { printf("#%s\\n", "' + fill + '"); } }',
+        ready % ("A", "A"),
         # A unit asks to be watched, and the session is told to end, through paths no one else uses.
         'tracepoint:syscalls:sys_enter_chdir /strncmp(str(args->filename), "%s/", %d) == 0/ {' % (mark, len(mark) + 1),
         '  if (strncmp(str(args->filename), "%s/exit", %d) == 0) { exit(); }' % (mark, len(mark) + 5),
-        "  @p[tid] = 1;",
-        "  printf(" + row.format(name="mark", ret="0", a="0", b="0", s="str(args->filename)") + ");",
+        '  if (strncmp(str(args->filename), "%s/unit/", %d) == 0) {' % (mark, len(mark) + 6),
+        "    @p[tid] = 1;",
+        "    printf(" + row.format(name="mark", ret="0", a="0", b="0", s="str(args->filename)") + ");",
+        "  }",
         "}",
         "tracepoint:sched:sched_process_fork /@p[args->parent_pid]/ { @p[args->child_pid] = 1;",
         '  printf("%llu\\t%d\\t%d\\tfork\\t%d\\t0\\t0\\t-\\t\\n", nsecs, pid, tid, args->child_pid); }',
@@ -117,6 +124,7 @@ def program(mark: str, events: str = EVENTS) -> str:
             out.append(f"tracepoint:syscalls:sys_exit_{trace} /@n[tid]/ {{ printf("
                        + row.format(name=name, ret="args->ret", a="@a[tid]", b="@b[tid]", s='""')
                        + "); delete(@n[tid]); delete(@a[tid]); delete(@b[tid]); }")
+    out.append(ready % ("B", "B"))
     out.append("END { clear(@p); clear(@s); clear(@n); clear(@a); clear(@b); }")
     return "\n".join(out) + "\n"
 
@@ -168,18 +176,27 @@ class Session:
         self.process = subprocess.Popen([*(_root() or []), "env", *env, "bpftrace", "-o", self.trace, script],
                                         stdout=subprocess.DEVNULL, stderr=self.err, stdin=subprocess.DEVNULL)
         self.sound = True
+        self.stopping = False
         deadline = time.time() + timeout
+        # Each attempt also adds a line to bpftrace's output buffer, which is only written when full.
+        ping = self.mark + "/ready/" + "." * 120
         while True:
+            for _ in range(64):
+                try:
+                    os.chdir(ping)
+                except OSError:
+                    pass
             try:
                 with open(self.trace, errors="replace") as f:
-                    if "READY" in f.read(4096):
-                        break
+                    text = f.read(1 << 16)
+                if "READY-A" in text and "READY-B" in text:
+                    break
             except OSError:
                 pass
             if self.process.poll() is not None or time.time() > deadline:
                 self.process.kill()
                 raise RuntimeError("bpftrace did not start: " + self._stderr()[-500:])
-            time.sleep(0.02)
+            time.sleep(0.01)
 
     def _stderr(self) -> str:
         self.err.seek(0)
@@ -187,9 +204,11 @@ class Session:
 
     def wrap(self, index: int, argv: list[str]) -> list[str]:
         """The command, preceded by the request to be watched as unit `index`."""
-        return ["/bin/sh", "-c", f'cd {self.mark}/{index} 2>/dev/null; exec "$@"', "ichnos", *argv]
+        return ["/bin/sh", "-c", f'cd {self.mark}/unit/{index} 2>/dev/null; exec "$@"', "ichnos", *argv]
 
     def stop(self) -> None:
+        if self.process.poll() is not None:
+            self.sound = False  # it ended before being asked to: what it saw is not the whole story
         try:
             os.chdir(self.mark + "/exit")
         except OSError:
@@ -199,8 +218,7 @@ class Session:
         except subprocess.TimeoutExpired:
             self.process.kill()
             self.sound = False
-        text = self._stderr()
-        if "ost " in text and "event" in text:  # "Lost N events": the trace has holes
+        if LOST.search(self._stderr()):
             self.sound = False
 
     def close(self) -> None:
@@ -245,7 +263,7 @@ def owners(trace: str, mark: str) -> dict[int, int] | None:
     for _ts, _pid, tid, name, ret, _a, _b, _comm, text in links:
         if name == "mark":
             try:
-                unit = int(text[len(mark) + 1:])
+                unit = int(text[len(mark) + 6:])
             except ValueError:
                 continue
             if owner.get(tid, unit) != unit:
@@ -261,11 +279,17 @@ def owners(trace: str, mark: str) -> dict[int, int] | None:
 _work: dict = {}  # shared with the worker processes, which are forked
 
 
-def _route(part: tuple[int, int, int]) -> None:
-    """Copies the lines of one stretch of the trace into one file per unit."""
+def _route(part: tuple[int, int, int]) -> int:
+    """Copies the lines of one stretch of the trace into one file per unit.
+
+    Returns how many lines were not events. One is enough to distrust the whole trace: a path
+    with a line break in it was written as two lines, the first a believable event about another
+    path, and bpftrace reports lost events on a line of its own.
+    """
     number, start, end = part
     owner, folder = _work["owner"], _work["folder"]
     buckets: dict[int, list[bytes]] = {}
+    odd = 0
     with open(_work["trace"], "rb") as f:
         if start:
             f.seek(start - 1)
@@ -274,14 +298,17 @@ def _route(part: tuple[int, int, int]) -> None:
             line = f.readline()
             if not line:
                 break
-            cut = line.split(b"\t", 3)
-            if len(cut) == 4 and cut[2].isdigit():
+            cut = line.split(b"\t")
+            if len(cut) == 9 and cut[0].isdigit() and cut[1].isdigit() and cut[2].isdigit():
                 unit = owner.get(int(cut[2]))
                 if unit is not None:
                     buckets.setdefault(unit, []).append(line)
+            elif not line.startswith((b"READY-", b"Attaching ")) and line.strip():
+                odd += 1
     for unit, lines in buckets.items():
         with open(os.path.join(folder, f"{unit}.{number}"), "wb") as out:
             out.writelines(lines)
+    return odd
 
 
 def _build(unit: int):
@@ -328,7 +355,8 @@ def footprints(trace: str, mark: str, units: dict[int, str], root: str, snapshot
                  snapshot=snapshot, strict_stat=strict_stat)
     try:
         with multiprocessing.get_context("fork").Pool(jobs) as pool:
-            pool.map(_route, parts)
+            if sum(pool.map(_route, parts)):
+                return {}
             built = pool.map(_build, sorted(units), chunksize=4)
     finally:
         _work.clear()

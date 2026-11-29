@@ -77,15 +77,15 @@ class TestOwners(unittest.TestCase):
 
     def test_children_belong_to_the_unit_of_their_parent_even_when_lines_are_out_of_order(self):
         owner = self.owners(line(5, 20, 20, "fork", 30),  # written before the fork that made 20
-                            line(1, 10, 10, "mark", text=MARK + "/7"),
+                            line(1, 10, 10, "mark", text=MARK + "/unit/7"),
                             line(2, 10, 10, "fork", 20),
-                            line(3, 50, 50, "mark", text=MARK + "/8"),
+                            line(3, 50, 50, "mark", text=MARK + "/unit/8"),
                             line(4, 99, 99, "fork", 100))  # not ours
         self.assertEqual(owner, {10: 7, 20: 7, 30: 7, 50: 8})
 
     def test_a_thread_id_used_by_two_units_cannot_be_sorted_out(self):
-        self.assertIsNone(self.owners(line(1, 10, 10, "mark", text=MARK + "/1"), line(2, 10, 10, "fork", 20),
-                                      line(3, 50, 50, "mark", text=MARK + "/2"), line(4, 50, 50, "fork", 20)))
+        self.assertIsNone(self.owners(line(1, 10, 10, "mark", text=MARK + "/unit/1"), line(2, 10, 10, "fork", 20),
+                                      line(3, 50, 50, "mark", text=MARK + "/unit/2"), line(4, 50, 50, "fork", 20)))
 
 
 class TestProgram(unittest.TestCase):
@@ -97,3 +97,21 @@ class TestProgram(unittest.TestCase):
         self.assertIn("sys_enter_openat ", text)
         self.assertNotIn("sys_enter_open ", text)
         self.assertIn(MARK + "/exit", text)
+        lines = text.splitlines()
+        self.assertIn("READY-A", lines[0])  # the same probe first and last: see `program`
+        self.assertIn("READY-B", lines[-2])
+
+
+class TestDistrust(unittest.TestCase):
+    def test_a_line_that_is_not_an_event_spoils_the_whole_trace(self):
+        from ichnos.snapshot import Snapshot
+        with tempfile.NamedTemporaryFile("w", suffix=".trace") as f:
+            f.writelines([line(1, 10, 10, "mark", text=MARK + "/unit/0"),
+                          line(2, 10, 10, "newfstatat", 0, ebpf.AT_FDCWD, 0, text="/r/a"),
+                          "b.txt\n"])  # the second half of a path with a line break in it
+            f.flush()
+            self.assertEqual(ebpf.footprints(f.name, MARK, {0: "/r"}, "/r", Snapshot({"a": "1"}), jobs=1), {})
+
+    def test_lost_events_are_recognised(self):
+        self.assertTrue(ebpf.LOST.search("WARNING: Lost 12 events"))
+        self.assertFalse(ebpf.LOST.search("WARNING: Return value discarded."))
