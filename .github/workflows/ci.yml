@@ -35,17 +35,27 @@ jobs:
       - name: eBPF works on this runner
         run: PYTHONPATH=src python3 -m ichnos doctor | tee /dev/stderr | grep -q "eBPF usable.*yes"
       - name: Debug
-        timeout-minutes: 4
+        timeout-minutes: 6
         run: |
-          nproc; for f in possible online present; do echo "$f: $(cat /sys/devices/system/cpu/$f)"; done
-          for rb in default 64; do
-            echo "== ring buffer pages: $rb"
-            E=X=1; [ $rb = default ] || E=BPFTRACE_PERF_RB_PAGES=$rb
-            sudo env $E timeout -s INT 8 bpftrace -e 'tracepoint:syscalls:sys_enter_chdir { printf("seen cpu%d %s [%s]\n", cpu, comm, str(args->filename)); }' > /tmp/mini.log 2>&1 &
-            sleep 4
-            for c in 0 1 2 3; do for i in 1 2 3; do taskset -c $c sh -c "cd /.zz/cpu$c/$i 2>/dev/null; true"; done; done
-            sleep 5; grep -v "WARNING\|~~\|^tracepoint\|discarded" /tmp/mini.log | cut -c1-150 | grep -v sessionclean | head -20
-          done
+          try() { label=$1; env=$2; prog=$3
+            sudo env $env timeout -s INT 6 bpftrace -e "$prog" > /tmp/mini.log 2>&1 &
+            sleep 3
+            for c in 0 1 2 3; do taskset -c $c sh -c "cd /.zz/x 2>/dev/null; true"; done
+            sleep 4; echo "$label: cpus seen = $(grep -o 'cpu[0-9]' /tmp/mini.log | sort -u | tr '\n' ' ') $(grep -m1 -o 'ERROR.*' /tmp/mini.log | cut -c1-90)"; }
+          try "no string"           X=1 'tracepoint:syscalls:sys_enter_chdir { printf("seen cpu%d\n", cpu); }'
+          try "comm only"           X=1 'tracepoint:syscalls:sys_enter_chdir { printf("seen cpu%d %s\n", cpu, comm); }'
+          try "str"                 X=1 'tracepoint:syscalls:sys_enter_chdir { printf("seen cpu%d %s\n", cpu, str(args->filename)); }'
+          try "str, strlen 64"      BPFTRACE_MAX_STRLEN=64 'tracepoint:syscalls:sys_enter_chdir { printf("seen cpu%d %s\n", cpu, str(args->filename)); }'
+          try "str, strlen 128"     BPFTRACE_MAX_STRLEN=128 'tracepoint:syscalls:sys_enter_chdir { printf("seen cpu%d %s\n", cpu, str(args->filename)); }'
+          try "str, strlen 256"     BPFTRACE_MAX_STRLEN=256 'tracepoint:syscalls:sys_enter_chdir { printf("seen cpu%d %s\n", cpu, str(args->filename)); }'
+          try "str, stack 2048"     BPFTRACE_ON_STACK_LIMIT=2048 'tracepoint:syscalls:sys_enter_chdir { printf("seen cpu%d %s\n", cpu, str(args->filename)); }'
+          try "print not printf"    X=1 'tracepoint:syscalls:sys_enter_chdir { print((cpu, str(args->filename))); printf("seen cpu%d\n", cpu); }'
+          try "count per cpu map"   X=1 'tracepoint:syscalls:sys_enter_chdir { @n[cpu] = count(); } END { print(@n); }'
+          grep -v "WARNING\|~~\|^tracepoint" /tmp/mini.log | head -8
+          try "raw tracepoint"      X=1 'rawtracepoint:sys_enter { if (args->id == 80) { printf("seen cpu%d\n", cpu); } }'
+          try "kprobe"              X=1 'kprobe:__x64_sys_chdir { printf("seen cpu%d\n", cpu); }'
+          try "fentry"              X=1 'fentry:__x64_sys_chdir { printf("seen cpu%d\n", cpu); }'
+          dpkg -l bpftrace | tail -1; uname -r
       - name: Tests, traced with eBPF
         timeout-minutes: 6
         run: ICHNOS_TRACER=ebpf PYTHONPATH=src python3 -m unittest discover -s tests -v -f
