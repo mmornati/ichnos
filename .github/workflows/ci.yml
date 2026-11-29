@@ -27,3 +27,28 @@ jobs:
         run: PYTHONPATH=src python3 -m ichnos doctor
       - name: Tests
         run: PYTHONPATH=src python3 -m unittest discover -s tests -v
+
+  # Ichnos on itself, through its own action: the second run on unchanged files is skipped.
+  action:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # publishes refs/ichnos/memo
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./
+        with:
+          signing-key: ${{ secrets.ICHNOS_SIGNING_KEY }}
+          run: |
+            ichnos run --id parsing -- env PYTHONPATH=src python3 -m unittest discover -s tests -p "test_strace.py"
+            ichnos run --id snapshots -- env PYTHONPATH=src python3 -m unittest discover -s tests -p "test_snapshot.py"
+      - id: before
+        uses: ./
+        with:
+          seen: demo-job
+      - name: A job tracing cannot follow, skipped when these exact files already passed it
+        if: steps.before.outputs.seen != 'true'
+        run: echo "pretend this is a docker build"
+      - uses: ./
+        with:
+          remember: demo-job

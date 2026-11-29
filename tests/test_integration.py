@@ -41,13 +41,16 @@ class Case(unittest.TestCase):
         path.write_text(text)
 
     def run_unit(self, *command, cwd=None, extra=()):
-        """Returns "skipped", "ran" or "failed"."""
+        """Returns "skipped", "ran", "failed", or what Ichnos said when it did not remember a pass."""
         env = dict(os.environ, PYTHONPATH=SRC)
         proc = subprocess.run([sys.executable, "-m", "ichnos", "run", "--id", "u", *extra, "--", *command],
                               cwd=cwd or self.root, env=env, capture_output=True, text=True)
         if proc.returncode:
             return "failed"
         self.assertIn("ichnos:", proc.stderr)
+        for word in ("flaky", "not remembered yet"):
+            if word in proc.stderr:
+                return word
         return "skipped" if "skipped" in proc.stderr else "ran"
 
     def script(self, body):
@@ -223,3 +226,62 @@ class TestSuites(Case):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestFlaky(Case):
+    COIN = "import os, sys; open('data/a.txt').read(); sys.exit(os.path.exists('/tmp/ichnos-coin-%d'))"
+
+    def setUp(self):
+        super().setUp()
+        self.coin = Path("/tmp/ichnos-coin-%d" % os.getpid())  # outside the repository: Ichnos cannot see it
+        self.cmd = self.script(self.COIN % os.getpid())
+        self.addCleanup(lambda: self.coin.unlink(missing_ok=True))
+
+    def test_a_pass_on_the_files_of_a_failure_is_flaky(self):
+        self.coin.touch()
+        self.assertEqual(self.run_unit(*self.cmd), "failed")
+        self.coin.unlink()
+        self.assertEqual(self.run_unit(*self.cmd), "flaky")
+        self.assertEqual(self.run_unit(*self.cmd), "flaky")  # still not skipped
+
+    def test_a_failure_on_the_files_of_a_pass_is_flaky(self):
+        self.assertEqual(self.run_unit(*self.cmd), "ran")
+        self.assertEqual(self.run_unit(*self.cmd), "skipped")
+        self.coin.touch()
+        self.assertEqual(self.run_unit(*self.cmd, extra=["--no-skip"]), "failed")  # the periodic full run
+        self.coin.unlink()
+        self.assertEqual(self.run_unit(*self.cmd), "flaky")
+
+    def test_a_fix_must_pass_twice_before_it_is_skipped(self):
+        cmd = self.script("import sys; sys.exit(open('data/a.txt').read() != 'good')")
+        self.assertEqual(self.run_unit(*cmd), "failed")
+        self.write("data/a.txt", "good")
+        self.assertEqual(self.run_unit(*cmd), "not remembered yet")
+        self.assertEqual(self.run_unit(*cmd), "ran")
+        self.assertEqual(self.run_unit(*cmd), "skipped")
+
+
+class TestWholeTree(Case):
+    def ichnos(self, *args):
+        env = dict(os.environ, PYTHONPATH=SRC)
+        return subprocess.run([sys.executable, "-m", "ichnos", *args], cwd=self.root, env=env,
+                              capture_output=True, text=True).returncode
+
+    def test_an_untraced_command_is_skipped_only_on_identical_files(self):
+        cmd = ["true"]
+        self.assertEqual(self.run_unit(*cmd, extra=["--whole-tree"]), "ran")
+        self.assertEqual(self.run_unit(*cmd, extra=["--whole-tree"]), "skipped")
+        self.write("other/c.txt", "edited")  # never read, but the files are not the same
+        self.assertEqual(self.run_unit(*cmd, extra=["--whole-tree"]), "ran")
+
+    def test_a_job_is_seen_once_remembered_until_a_file_changes(self):
+        self.assertEqual(self.ichnos("seen", "--id", "e2e"), 1)
+        self.assertEqual(self.ichnos("remember", "--id", "e2e", "--id", "lint"), 0)
+        self.assertEqual(self.ichnos("seen", "--id", "e2e", "--id", "lint"), 0)
+        self.assertEqual(self.ichnos("seen", "--id", "e2e", "--id", "build"), 1)
+        self.write("data/new.txt", "x")
+        self.assertEqual(self.ichnos("seen", "--id", "e2e"), 1)
+
+    def test_a_commit_and_its_checkout_are_the_same_files(self):
+        from ichnos.snapshot import Snapshot
+        self.assertEqual(Snapshot.worktree(self.root).tree(), Snapshot.commit(self.root, "HEAD").tree())

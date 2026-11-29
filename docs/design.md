@@ -38,21 +38,45 @@ ignored. Ignored files are treated as build outputs, not inputs.
 - **A run that modifies a file it read is not remembered.**
 - **Symlinks and submodules** inside the repository become dependencies on the link itself.
 
+### Without tracing: the whole tree
+
+`ichnos run --whole-tree`, `ichnos seen` and `ichnos remember` tie a result to one hash of every
+visible file instead of a traced footprint. Such a result is reused only on identical files:
+the merge commit of a pull request that `main` did not move under, or a re-run. It is the
+fallback for what `strace` cannot follow (a docker build happens in the daemon) or slows too much.
+
 ### Known gaps
 
 | Not tracked | What to do |
 |---|---|
 | Tool versions, runner image, environment variables | Pass them with `--key` |
 | The network, the clock, randomness | Keep a periodic full run with `--no-skip` |
+| Tests with a time limit: tracing slows them (1.2× to 2×) and one may time out | Raise the limit when `ICHNOS=1` is set, or use `--whole-tree` |
 | Files git ignores (local config, `node_modules`) | Declare a lockfile with `--input` |
 | The `.git` folder itself (`git describe`) | `--key "$(git describe)"` |
 | A decision made from a file's size or date alone | `--strict-stat` |
-| Flaky tests: a lucky pass is remembered | Not handled yet |
+| Flaky tests | Partly handled: see below |
 | macOS and Windows | Commands run untraced and are never skipped |
+
+## Flaky tests
+
+A test that sometimes passes is dangerous here: one lucky pass would be remembered and the test
+skipped from then on. On `ai-running-coach` this caused the only wrong skip of
+[the audit](findings.md). Three rules limit it:
+
+- **Failures are remembered too**, with their footprint. They never allow a skip.
+- **Two results on the same files mean flaky.** A pass where a failure still holds, or a failure
+  where a pass still holds, marks the unit. A marked unit always runs for 14 days.
+- **A pass right after a failure is on probation.** It has to pass once more before it can be
+  skipped, so a real fix costs one extra run.
+
+The second rule needs a run that Ichnos would have skipped, so keep a periodic full run with
+`--no-skip`: it is what catches a flaky test that was remembered. What is left uncovered is a test
+that passes twice in a row by luck while its files keep changing.
 
 ## Where the memory lives
 
-Records are small JSON files, one per passing run, named after their content. Locally they sit in
+Records are small JSON files, one per run, named after their content. Locally they sit in
 `.ichnos/memo/`, which ignores itself so it never enters a commit.
 
 To share them, `ichnos memo push` and `ichnos memo pull` use a ref on the project's own remote,
@@ -96,8 +120,6 @@ Whoever can write the memory can make CI skip a test, so writing it is as sensit
 
 ## Not built yet
 
-- A GitHub Action wrapping pull, run and push.
 - Test-runner adapters that split a suite into units (`unittest` classes, `pytest` files).
 - Running the affected tests first when nothing can be skipped.
-- Flake detection: the same footprint with a different result.
 - A lighter tracer than `strace`, and anything for macOS.

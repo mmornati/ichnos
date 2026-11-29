@@ -17,6 +17,9 @@ from .snapshot import Snapshot, git_root
 from .store import Store, Unit
 
 
+WHOLE = ["whole tree"]  # part of the unit's key: a traced result is never mixed with these
+
+
 def _common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--root", help="repository root (default: the git root of the current directory)")
     p.add_argument("--store", help="where the memory is kept (default: $ICHNOS_STORE or <root>/.ichnos/memo)")
@@ -54,7 +57,9 @@ def _say(outcome: Outcome) -> str:
         return f"ichnos: skipped {outcome.id}: nothing it read has changed (saves {outcome.saved:.1f}s)"
     text = {"pass": "passed and remembered", "fail": f"failed (exit {outcome.code})",
             "untraced": "passed, not remembered: tracing is unavailable here",
-            "impure": "passed, not remembered"}[outcome.status]
+            "impure": "passed, not remembered",
+            "probation": "passed, not remembered yet",
+            "flaky": "passed, not remembered: flaky"}[outcome.status]
     why = f" [{'; '.join(outcome.why[:3])}]" if outcome.why else ""
     return f"ichnos: {outcome.id} {text} in {outcome.seconds:.1f}s{why}"
 
@@ -64,11 +69,39 @@ def cmd_run(args) -> int:
         print("ichnos run: no command given after --", file=sys.stderr)
         return 2
     root, store = _setup(args)
-    unit = Unit(args.id or " ".join(args.command), args.command, args.key, args.input, args.portable)
+    unit = Unit(args.id or " ".join(args.command), args.command, args.key + WHOLE * args.whole_tree, args.input,
+                args.portable)
     outcome = run_unit(unit, root, store, Snapshot.worktree(root), skip=not args.no_skip,
-                       strict_stat=args.strict_stat)
+                       strict_stat=args.strict_stat, whole_tree=args.whole_tree)
     print(_say(outcome), file=sys.stderr)
     return outcome.code
+
+
+def _job(args, name: str) -> Unit:
+    return Unit(name, [], args.key + WHOLE, [], args.portable)
+
+
+def cmd_seen(args) -> int:
+    """For work that cannot be wrapped in one command, such as a CI job made of several steps."""
+    root, store = _setup(args)
+    snapshot = Snapshot.worktree(root)
+    missing = [name for name in args.id if store.find(_job(args, name), snapshot)[0] is None]
+    seen = not missing
+    print("ichnos: these exact files already passed " + ", ".join(args.id) if seen else
+          "ichnos: not yet passed on these exact files: " + ", ".join(missing), file=sys.stderr)
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+            out.write(f"seen={'true' if seen else 'false'}\n")
+    return 0 if seen or args.quiet else 1
+
+
+def cmd_remember(args) -> int:
+    root, store = _setup(args)
+    snapshot = Snapshot.worktree(root)
+    for name in args.id:
+        store.put(_job(args, name), Footprint(tree=snapshot.tree()), 0.0, args.source)
+    print(f"ichnos: remembered that these exact files passed {', '.join(args.id)}", file=sys.stderr)
+    return 0
 
 
 def cmd_batch(args) -> int:
@@ -91,7 +124,7 @@ def cmd_batch(args) -> int:
     count = lambda s: sum(o.status == s for o in outcomes)
     saved = sum(o.saved for o in outcomes)
     print(f"ichnos: {len(outcomes)} units: {count('hit')} skipped, {count('pass')} passed, {count('fail')} failed, "
-          f"{count('untraced') + count('impure')} not remembered; about {saved:.0f}s of work skipped", file=sys.stderr)
+          f"{sum(count(s) for s in ('untraced', 'impure', 'probation', 'flaky'))} not remembered; about {saved:.0f}s of work skipped", file=sys.stderr)
     if args.report:
         Path(args.report).write_text(json.dumps([o.to_json() for o in outcomes], indent=1))
     return 1 if count("fail") else 0
@@ -100,7 +133,10 @@ def cmd_batch(args) -> int:
 def cmd_explain(args) -> int:
     root, store = _setup(args)
     unit = Unit(args.id or " ".join(args.command), args.command, args.key, args.input, args.portable)
-    records = store.records(unit)
+    if store.flaky(unit):
+        print(f"{unit.id}: flaky. It gave two different results on the same files, so it always runs.")
+        return 1
+    records = [r for r in store.trusted(unit) if r.get("status", "pass") == "pass"]
     if not records:
         print(f"{unit.id}: no passing run is remembered for this exact command and keys")
         return 1
@@ -190,8 +226,23 @@ def main(argv: list[str] | None = None) -> int:
 
     run = sub.add_parser("run", help="run a command unless its last passing run still holds")
     _common(run); unit_args(run)
+    run.add_argument("--whole-tree", action="store_true", help="do not trace: skip only when every file of "
+                     "the repository is the same (for commands tracing cannot follow, such as a docker build)")
     run.add_argument("command", nargs=argparse.REMAINDER)
     run.set_defaults(func=cmd_run)
+
+    for name, func, text in (("seen", cmd_seen, "say whether these exact files already passed a named job"),
+                             ("remember", cmd_remember, "record that these exact files passed a named job")):
+        job = sub.add_parser(name, help=text)
+        job.add_argument("--id", action="append", required=True, help="name of the job; repeatable")
+        job.add_argument("--key", action="append", default=[])
+        job.add_argument("--portable", action="store_true")
+        job.add_argument("--root")
+        job.add_argument("--store")
+        job.add_argument("--quiet", action="store_true", help="always exit 0 (seen): read the answer from "
+                         "$GITHUB_OUTPUT")
+        job.add_argument("--source", default="", help="where the result comes from, for the record")
+        job.set_defaults(func=func)
 
     batch = sub.add_parser("batch", help="run many units from a JSON list of {id, cmd}")
     _common(batch)
