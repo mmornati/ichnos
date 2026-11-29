@@ -35,10 +35,16 @@ jobs:
       - name: eBPF works on this runner
         run: PYTHONPATH=src python3 -m ichnos doctor | tee /dev/stderr | grep -q "eBPF usable.*yes"
       - name: Debug
+        timeout-minutes: 4
         run: |
           export PYTHONPATH=$PWD/src ICHNOS_TRACER=ebpf
           mkdir /tmp/r && cd /tmp/r && git init -q && mkdir data && echo a > data/a.txt && git add -A && git -c user.name=t -c user.email=t@example.org commit -qm one
-          for i in $(seq 1 25); do python3 -m ichnos run --no-skip --id u$i -- cat data/a.txt 2>&1 >/dev/null | sed -E 's/u[0-9]+/u/; s/in [0-9.]+s//'; done | sort | uniq -c
+          for i in $(seq 1 25); do python3 -m ichnos run --no-skip --id u$i -- cat data/a.txt 2>&1 >/dev/null | sed -E 's/u[0-9]+/u/; s/in [0-9.]+s//' | tee -a /tmp/runs.txt; done
+          sort /tmp/runs.txt | uniq -c
+          python3 -c "
+          from ichnos import ebpf; import time
+          for i in range(3):
+              t=time.time(); s=ebpf.Session(); a=time.time()-t; t=time.time(); s.stop(); print('start',round(a,2),'stop',round(time.time()-t,2),'sound',s.sound,'strlen',s.strlen); s.close()"
       - name: Tests, traced with eBPF
         timeout-minutes: 6
         run: ICHNOS_TRACER=ebpf PYTHONPATH=src python3 -m unittest discover -s tests -v -f

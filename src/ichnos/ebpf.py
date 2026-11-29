@@ -192,30 +192,37 @@ class Session:
         self.sound = True
         self.stopping = False
         deadline = time.time() + timeout
-        # Each attempt also adds a line to bpftrace's output buffer, which is only written when full.
-        # It is long on purpose: what comes back shows how long a path bpftrace carries whole.
+        # Each attempt also adds lines to bpftrace's output buffer, which is only written when full.
+        # The path is long on purpose: what comes back shows how long a path bpftrace carries whole.
         ping = self.mark + "/ready/" + "." * 3000
         self.strlen = 0
+        seen: set[str] = set()
+        offset = 0
         while True:
-            for _ in range(64):
+            for _ in range(8):
                 try:
                     os.chdir(ping)
                 except OSError:
                     pass
             try:
-                with open(self.trace, errors="replace") as f:
-                    text = f.read(1 << 16)
-                if "READY-A" in text and "READY-B" in text:
-                    echoed = [len(line) - len("READY-A ") for line in text.splitlines() if line.startswith("READY-")]
-                    self.strlen = max(echoed) + 1  # a path this long or longer was cut short
-                    break
+                with open(self.trace, "rb") as f:
+                    f.seek(offset)
+                    fresh = f.read()
+                cut = fresh.rfind(b"\n") + 1  # keep an unfinished line for the next round
+                offset += cut
+                for line in fresh[:cut].splitlines():
+                    if line.startswith(b"READY-"):
+                        seen.add(line[6:7].decode())
+                        self.strlen = max(self.strlen, len(line) - len(b"READY-A ") + 1)
             except OSError:
                 pass
+            if seen >= {"A", "B"}:
+                break  # a path of `strlen` bytes or more was cut short
             if self.process.poll() is not None or time.time() > deadline:
                 self.process.kill()
                 errors = [line for line in self._stderr().splitlines() if "ERROR" in line or "rror:" in line]
                 raise RuntimeError("bpftrace did not start: " + " ".join(errors or ["no answer in time"])[-500:])
-            time.sleep(0.01)
+            time.sleep(0.005)
 
     def _stderr(self) -> str:
         self.err.seek(0)
