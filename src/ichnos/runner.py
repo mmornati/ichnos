@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import tempfile
 import time
@@ -45,6 +46,10 @@ def run_unit(unit: Unit, root: Path, store: Store, snapshot: Snapshot, *, skip: 
         trace = os.path.join(tmp, "trace")
         code = subprocess.run(strace.command(trace, unit.argv), cwd=cwd, env=env, stdout=out, stderr=out).returncode
         seconds = time.time() - start
+        keep = os.environ.get("ICHNOS_KEEP_TRACE")  # debugging: keep the raw trace of each unit
+        if keep and os.path.exists(trace):
+            os.makedirs(keep, exist_ok=True)
+            shutil.copy(trace, os.path.join(keep, unit.key()[:16] + ".trace"))
         if code != 0:
             return Outcome(unit.id, "fail", code, seconds, why=why)
         with open(trace, errors="surrogateescape") as lines:

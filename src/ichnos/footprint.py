@@ -288,11 +288,11 @@ class Builder:
                 continue  # listed in order to copy it: the copy's own listing is what counts
             path = a.path
             pyc = PYCACHE.match(path)
+            kind = a.kind
             if pyc:
-                # Bytecode stands for its source: reading one is depending on the other.
-                path, kind = f"{pyc.group(1) or ''}{pyc.group(2)}.py", "read"
-            else:
-                kind = a.kind
+                # Bytecode stands for its source: reading one is depending on the other. Merely
+                # looking at it (a copy tool checking its date) is only looking at the source.
+                path = f"{pyc.group(1) or ''}{pyc.group(2)}.py"
             if IGNORED.search(path) or "__pycache__" in path.split("/"):
                 continue
             path, crossed = snapshot.resolve(path)

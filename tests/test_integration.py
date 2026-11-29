@@ -174,6 +174,19 @@ class TestCopies(Case):
     def test_cp(self):
         self.check(["sh", "-c", self.SH])
 
+    def test_copied_bytecode_is_not_a_read_of_its_source(self):
+        self.write("lib/unused.py", "X = 1\n")
+        subprocess.run([sys.executable, "-m", "compileall", "-q", "lib"], cwd=self.root, check=True)
+        cmd = self.script("import shutil, tempfile\n"
+                          "d = tempfile.mkdtemp()\n"
+                          "shutil.copytree('lib', d + '/lib')\n"
+                          "print(open(d + '/lib/mod.py').read())\n")
+        self.assertEqual(self.run_unit(*cmd), "ran")
+        self.write("lib/unused.py", "X = 2\n")
+        self.assertEqual(self.run_unit(*cmd), "skipped")
+        self.write("lib/mod.py", "VALUE = 3\n")
+        self.assertEqual(self.run_unit(*cmd), "ran")
+
     def test_listing_the_copy_depends_on_the_original_folder(self):
         self.check(self.script(self.PY + "print(os.listdir(d + '/other'))\n"), lists=True)
 
