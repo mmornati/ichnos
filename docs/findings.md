@@ -1,13 +1,13 @@
 # Findings
 
-Measured on 29 November 2026 with Ichnos itself, in a Linux container on an arm64 Mac. Nothing
-here was measured on a GitHub-hosted runner yet.
+Measured on 29 November 2026 with Ichnos itself, in a Linux container on an arm64 Mac. On a
+GitHub-hosted runner only Ichnos's own tests have run: tracing works there, low-overhead mode included.
 
 ## Does it work
 
 | Check | Result |
 |---|---|
-| Unit and end-to-end tests | 34 pass on Linux |
+| Unit and end-to-end tests | 36 pass on Linux, and on a GitHub-hosted runner |
 | `ai-running-coach`, 1,118 `unittest` classes | 1,108 remembered, 10 fail in the container with or without tracing |
 | `home-assistant-csnet-home`, 35 `pytest` files | 33 remembered, 2 fail in the container; second run skips all 33 |
 | Tracing overhead, `ai-running-coach` | 1.6× elapsed (201 s to 327 s on 8 CPUs), 1.3× CPU time |
@@ -23,14 +23,39 @@ the process on the syscalls Ichnos needs.
 then checked at the new one. 22 classes were skipped. Run anyway, all 22 passed and read exactly
 the same files. The sample is small because three weeks of changes invalidated nearly everything.
 
-**Merge by merge over the same 12 merges.** Every skipped class is run again and compared.
-*Still running when this was written: see `validation/walk.py`.*
+**Merge by merge over the same 12 merges.** Ichnos runs at each merge with the memory built so
+far, then every skipped class is run anyway and compared (`validation/walk.py`).
+
+| | |
+|---|---|
+| Skips audited | 8,108, out of 13,525 class runs |
+| Skipped classes that failed when run anyway | 1 |
+| Skipped classes whose footprint differed when run anyway | 10 |
+| Test time skipped | 44% (11,330 of 25,544 CPU seconds) |
+| Classes skipped per merge | from 63 to 1,119 of about 1,130 |
+
+Both kinds of discrepancy were real problems:
+
+- **The wrong skip was a flaky test.** `test_llm_subscriptions.ReviewFixTests` fails in the
+  container at 12 of the 13 revisions. It passed once, the pass was remembered, and the next merge
+  skipped it. Ichnos does not handle this yet: see the known gaps in [the design](design.md).
+- **The differing footprints were a parsing bug.** `strace` pads the result of a short line with
+  spaces, and those lines were dropped: about one call in a thousand, usually the second half of a
+  call that another process interrupted. A read lost that way left the file out of the footprint,
+  so a wrong skip was possible, although none was observed. Fixed; the same test now gives an
+  identical footprint on six runs in a row.
+
+These figures come from the run before the parsing fix. The audit is being repeated with it.
+
+An earlier audit found a precision bug: copying a `.pyc` counted as reading its source, which
+inflated the footprint of some tests from about 15 files to about 100.
 
 Not yet repeated with the real tool: the mutation test of the feasibility study.
 
 ## How much it saves
 
 `ichnos estimate` replays the last 100 commits of the main line against today's footprints.
+These figures predate the two fixes above and have not been measured again.
 
 | Repository | Units | Work still run, mean | Median commit | Commits running nothing | Commits running 90% or more |
 |---|---|---|---|---|---|
