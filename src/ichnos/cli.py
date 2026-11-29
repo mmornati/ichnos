@@ -56,7 +56,7 @@ def _say(outcome: Outcome) -> str:
     if outcome.status == "hit":
         return f"ichnos: skipped {outcome.id}: nothing it read has changed (saves {outcome.saved:.1f}s)"
     text = {"pass": "passed and remembered", "fail": f"failed (exit {outcome.code})",
-            "untraced": "passed, not remembered: tracing is unavailable here",
+            "untraced": "passed, not remembered: it could not be traced for sure",
             "impure": "passed, not remembered",
             "probation": "passed, not remembered yet",
             "flaky": "passed, not remembered: flaky"}[outcome.status]

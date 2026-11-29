@@ -60,7 +60,8 @@ CALLS = {
     "fcntl": ("fcntl", None, "fd", "cmd"),
 }
 AT_NAMES = {"openat", "openat2", "newfstatat", "statx", "faccessat", "faccessat2", "readlinkat", "execveat"}
-F_DUPFD, F_DUPFD_CLOEXEC = 0, 1030
+F_DUPFD, F_SETFD, F_DUPFD_CLOEXEC = 0, 2, 1030
+CLOEXEC = getattr(os, "O_CLOEXEC", 0o2000000)
 
 
 def version() -> tuple[int, int]:
@@ -121,6 +122,8 @@ def program(mark: str, events: str = EVENTS) -> str:
         if f"sys_enter_{trace}" not in known:
             continue
         na, nb = (f"args->{a}" if a else "0"), (f"args->{b}" if b else "0")
+        if trace == "fcntl":
+            nb = "args->cmd * 2 + (args->arg & 1)"  # the command, and the close-on-exec bit it may set
         if path:
             out.append(f"tracepoint:syscalls:sys_enter_{trace} /@p[tid]/ "
                        f"{{ @s[tid] = args->{path}; @a[tid] = {na}; @b[tid] = {nb}; }}")
@@ -244,9 +247,9 @@ class Session:
 
     def footprints(self, units: dict[int, str], root: str, snapshot, strict_stat: bool = False,
                    jobs: int = 0) -> dict[int, "Footprint"]:
-        """The footprint of each unit (index -> working directory) that was traced without doubt."""
+        """For each unit (index -> working directory): its footprint, or why it cannot be trusted."""
         if not self.sound:
-            return {}
+            return {unit: "the tracer lost events or stopped early" for unit in units}
         return footprints(self.trace, self.mark, units, root, snapshot, strict_stat, jobs, self.dir, self.strlen)
 
 
@@ -337,17 +340,17 @@ def _build(unit: int):
                 for line in lines:
                     event = _fields(line)
                     if event is None:
-                        return unit, None  # a line that does not parse: a path with a line break in it
+                        return unit, "a line of the trace could not be read"
                     events.append(event)
         except FileNotFoundError:
             continue
     if not events:
-        return unit, None
+        return unit, "nothing was seen of it"
     events.sort()
     builder = Builder(_work["root"], _work["units"][unit], _work["strict_stat"])
     for call in calls(events, _work["units"][unit], _work["strlen"]):
-        if call is None:
-            return unit, None
+        if isinstance(call, str):
+            return unit, call
         builder.feed(call)
     return unit, builder.build(_work["snapshot"], lexists(_work["root"])).to_json()
 
@@ -361,7 +364,7 @@ def footprints(trace: str, mark: str, units: dict[int, str], root: str, snapshot
 
     owner = owners(trace, mark)
     if owner is None:
-        return {}
+        return {unit: "a thread id was used twice during the run" for unit in units}
     jobs = jobs or os.cpu_count() or 1
     folder = tempfile.mkdtemp(prefix="units-", dir=scratch)
     size = os.path.getsize(trace)
@@ -372,12 +375,12 @@ def footprints(trace: str, mark: str, units: dict[int, str], root: str, snapshot
     try:
         with multiprocessing.get_context("fork").Pool(jobs) as pool:
             if sum(pool.map(_route, parts)):
-                return {}
+                return {unit: "the trace holds lines that are not events" for unit in units}
             built = pool.map(_build, sorted(units), chunksize=4)
     finally:
         _work.clear()
         shutil.rmtree(folder, ignore_errors=True)
-    return {unit: Footprint.from_json(data) for unit, data in built if data is not None}
+    return {unit: data if isinstance(data, str) else Footprint.from_json(data) for unit, data in built}
 
 
 def _quote(text: str) -> str:
@@ -399,10 +402,12 @@ def _result(ret: int) -> str:
 def calls(events: list[tuple], cwd: str, strlen: int = OLD_STRLEN) -> Iterator[Call | None]:
     """Turns the events of one unit into calls written the way strace writes them.
 
-    Yields None for something that cannot be told for sure: the unit must then not be remembered.
+    Yields a sentence instead of a call for something that cannot be told for sure: the unit must
+    then not be remembered.
     """
     fds: dict[int, dict[int, str]] = {}  # process -> descriptor -> path
     cwds: dict[int, str] = {}
+    closing: dict[int, set[int]] = {}  # process -> descriptors that an execve closes
     trying: dict[int, str] = {}  # thread -> the program it is about to become
     for _ts, pid, tid, name, ret, a, b, comm, text in events:
         table = fds.setdefault(pid, {})
@@ -422,28 +427,39 @@ def calls(events: list[tuple], cwd: str, strlen: int = OLD_STRLEN) -> Iterator[C
             if ret not in fds:  # a thread shares its process's table, a new process gets a copy
                 fds[ret] = dict(table)
                 cwds[ret] = here
+                closing[ret] = set(closing.get(pid, ()))
             yield Call(tid, comm, "clone", [], str(ret))
             continue
         if name == "close":
             table.pop(a, None)
+            closing.get(pid, set()).discard(a)
             continue
         if name == "close_range":
             for number in [n for n in table if a <= n <= (b if b >= 0 else 1 << 31)]:
                 del table[number]
             continue
         if name in ("dup", "dup2", "fcntl"):
+            mine = closing.setdefault(pid, set())
+            command, bit = (b >> 1, b & 1) if name == "fcntl" else (F_DUPFD, 0)
+            if name == "fcntl" and command == F_SETFD:
+                if ret == 0:
+                    (mine.add if bit else mine.discard)(a)
+                continue
             new = ret if name != "dup2" else b
-            if ret >= 0 and (name != "fcntl" or b in (F_DUPFD, F_DUPFD_CLOEXEC)):
+            if ret >= 0 and command in (F_DUPFD, F_DUPFD_CLOEXEC):
                 if a in table:
                     table[new] = table[a]
                 else:
                     table.pop(new, None)
+                # dup3 can set the flag too, which this tracer does not read: assuming it does not
+                # keeps a descriptor too long, which is the harmless side.
+                (mine.add if command == F_DUPFD_CLOEXEC else mine.discard)(new)
             continue
         if name in ("getdents", "getdents64", "fchdir"):
+            if ret >= 0 and a not in table:
+                yield f"{name} on a descriptor whose path is not known"
+                continue
             if name == "fchdir" and ret == 0:
-                if a not in table:
-                    yield None
-                    continue
                 cwds[pid] = table[a]
             yield Call(tid, comm, name, [fd(a)], _result(ret))
             continue
@@ -455,18 +471,18 @@ def calls(events: list[tuple], cwd: str, strlen: int = OLD_STRLEN) -> Iterator[C
             continue
         # The rest take a path.
         if len(text.encode("utf-8", "surrogateescape")) >= strlen - 1:
-            yield None  # cut short by bpftrace
+            yield f"a path longer than {strlen - 2} bytes was cut short"
             continue
         if text == "":
             if name == "execve":
-                yield None
+                yield "an execve whose program is not known"
             continue  # about an open descriptor (AT_EMPTY_PATH), already seen when it was opened
         at = name in AT_NAMES
         if text.startswith("/"):
             path = text
         elif at and a != AT_FDCWD:
             if a not in table:
-                yield None
+                yield f"{name} relative to a descriptor whose path is not known"
                 continue
             path = posixpath.join(table[a], text)
         else:
@@ -478,18 +494,22 @@ def calls(events: list[tuple], cwd: str, strlen: int = OLD_STRLEN) -> Iterator[C
             continue
         if name == "execve":
             if ret == 0:
-                # What the new program does not inherit is unknown: forget every descriptor.
-                table.clear()
+                # The new program keeps the descriptors that were not marked close-on-exec.
+                for number in [n for n in table if n in closing.get(pid, ())]:
+                    del table[number]
+                closing.pop(pid, None)
             yield Call(tid, comm, name, [_quote(path)], _result(ret))
             continue
         result = _result(ret)
         if name in ("open", "openat", "openat2"):
             flags = _flags(a if name == "open" else b) if name != "openat2" else "O_RDONLY"
             if name == "openat2":
-                yield None  # its flags are in a structure this tracer does not read
+                yield "openat2, whose flags this tracer does not read"
                 continue
             if ret >= 0:
                 table[ret] = path
+                mine = closing.setdefault(pid, set())
+                (mine.add if (a if name == "open" else b) & CLOEXEC else mine.discard)(ret)
                 result = f"{ret}<{path}>"
             args = [_quote(path), flags] if name == "open" else [f"AT_FDCWD<{here}>", _quote(path), flags]
             yield Call(tid, comm, name, args, result)

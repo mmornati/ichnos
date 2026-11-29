@@ -174,7 +174,9 @@ def run_units(units: list[Unit], root: Path, store: Store, snapshot: Snapshot, *
         finally:
             session.close()
         for index, code, seconds in ran:
-            outcomes[index] = conclude(units[index], root, store, snapshot, code, seconds, footprints.get(index),
-                                       reasons[index], source)
+            traced = footprints.get(index, "nothing was seen of it")
+            doubt = isinstance(traced, str)
+            outcomes[index] = conclude(units[index], root, store, snapshot, code, seconds,
+                                       None if doubt else traced, [traced] if doubt else reasons[index], source)
             report(outcomes[index])
     return [outcomes[index] for index in range(len(units))]

@@ -34,8 +34,20 @@ jobs:
       # Must say that eBPF is usable: the next step would otherwise quietly fall back to strace.
       - name: eBPF works on this runner
         run: PYTHONPATH=src python3 -m ichnos doctor | tee /dev/stderr | grep -q "eBPF usable.*yes"
+      - name: Debug
+        run: |
+          export PYTHONPATH=$PWD/src ICHNOS_TRACER=ebpf
+          python3 -c "
+          from ichnos import ebpf; import time
+          t=time.time(); s=ebpf.Session(); a=time.time()-t; t=time.time(); s.stop(); print('start',round(a,2),'stop',round(time.time()-t,2),'sound',s.sound,'strlen',s.strlen, ebpf.version()); print([l for l in s._stderr().splitlines() if 'WARNING' not in l and '~~' not in l and not l.startswith('tracepoint')][-5:])"
+          mkdir /tmp/r && cd /tmp/r && git init -q && mkdir data && echo a > data/a.txt && git add -A && git -c user.name=t -c user.email=t@example.org commit -qm one
+          export ICHNOS_KEEP_TRACE=1
+          timeout 100 python3 -m ichnos run --id u -- python3 -c "f=open('data/a.txt','r+'); f.read()" ; echo rc=$?
+          f=$(ls -t /tmp/ichnos-ebpf-*/trace | head -1); grep -v "^READY" $f | grep -c . ; grep -v "^READY" $f | grep "a.txt\|mark\|\texecve\|\texec\t" | cut -c1-200 | head -20
+          timeout 100 python3 -m ichnos explain --id u --show -- python3 -c "f=open('data/a.txt','r+'); f.read()" | head -20
       - name: Tests, traced with eBPF
-        run: ICHNOS_TRACER=ebpf PYTHONPATH=src python3 -m unittest discover -s tests -v
+        timeout-minutes: 6
+        run: ICHNOS_TRACER=ebpf PYTHONPATH=src python3 -m unittest discover -s tests -v -f
 
   # Ichnos on itself, through its own action: the second run on unchanged files is skipped.
   action:

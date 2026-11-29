@@ -58,11 +58,26 @@ class TestCalls(unittest.TestCase):
         self.assertEqual((got[0].name, string(got[0].args[0]), got[0].ok), ("execve", "/r/tool.sh", True))
 
     def test_doubt_is_reported_not_guessed(self):
+        def doubt(*events):
+            (got,) = self.calls(list(events))
+            self.assertIsInstance(got, str)
         long = "/r/" + "x" * 300
-        self.assertEqual(self.calls([event(1, 10, 10, "newfstatat", 0, ebpf.AT_FDCWD, 0, text=long[:ebpf.OLD_STRLEN - 1])]),
-                         [None])  # a path cut short
-        self.assertEqual(self.calls([event(1, 10, 10, "openat", 5, 9, RDONLY, text="a.txt")]), [None])  # unknown folder
-        self.assertEqual(self.calls([event(1, 10, 10, "execve", 0)]), [None])  # no program announced
+        doubt(event(1, 10, 10, "newfstatat", 0, ebpf.AT_FDCWD, 0, text=long[:ebpf.OLD_STRLEN - 1]))  # cut short
+        doubt(event(1, 10, 10, "openat", 5, 9, RDONLY, text="a.txt"))  # relative to an unknown folder
+        doubt(event(1, 10, 10, "execve", 0))  # no program announced
+        doubt(event(1, 10, 10, "getdents64", 96, 9))  # an unknown folder is listed
+
+    def test_an_execve_closes_only_what_was_marked_for_it(self):
+        cloexec = ebpf.CLOEXEC
+        got = self.calls([event(1, 10, 10, "openat", 4, ebpf.AT_FDCWD, RDONLY | DIRECTORY, text="/r/kept"),
+                          event(2, 10, 10, "openat", 5, ebpf.AT_FDCWD, RDONLY | DIRECTORY | cloexec, text="/r/gone"),
+                          event(3, 10, 10, "openat", 6, ebpf.AT_FDCWD, RDONLY | DIRECTORY | cloexec, text="/r/spared"),
+                          event(4, 10, 10, "fcntl", 0, 6, ebpf.F_SETFD * 2 + 0),  # clears the mark
+                          event(5, 10, 10, "exec", text="/bin/tool"), event(6, 10, 10, "execve", 0),
+                          event(7, 10, 10, "getdents64", 96, 4), event(8, 10, 10, "getdents64", 96, 6),
+                          event(9, 10, 10, "getdents64", 96, 5)])
+        self.assertEqual([fd_path(c.args[0]) for c in got[4:6]], ["/r/kept", "/r/spared"])
+        self.assertIsInstance(got[6], str)
 
     def test_a_stat_of_an_open_descriptor_says_nothing_new(self):
         self.assertEqual(self.calls([event(1, 10, 10, "newfstatat", 0, 3, 0, text="")]), [])
@@ -110,7 +125,7 @@ class TestDistrust(unittest.TestCase):
                           line(2, 10, 10, "newfstatat", 0, ebpf.AT_FDCWD, 0, text="/r/a"),
                           "b.txt\n"])  # the second half of a path with a line break in it
             f.flush()
-            self.assertEqual(ebpf.footprints(f.name, MARK, {0: "/r"}, "/r", Snapshot({"a": "1"}), jobs=1), {})
+            self.assertIsInstance(ebpf.footprints(f.name, MARK, {0: "/r"}, "/r", Snapshot({"a": "1"}), jobs=1)[0], str)
 
     def test_lost_events_are_recognised(self):
         self.assertTrue(ebpf.LOST.search("WARNING: Lost 12 events"))
