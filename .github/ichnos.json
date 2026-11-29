@@ -13,5 +13,8 @@
     "id": "docs",
     "job": "build",
     "cmd": "pip install -q -r requirements-docs.txt && bash scripts/build-site.sh"
+  },
+  {
+    "id": "watched"
   }
 ]

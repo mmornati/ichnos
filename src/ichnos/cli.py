@@ -56,12 +56,18 @@ def _units(path: str, keys: list[str], portable: bool) -> list[tuple[Unit, str]]
     """The units of a file, each with the CI job it belongs to (by default, a job of the same name).
 
     A unit is {"id", "cmd"}, and optionally "keys", "inputs" and "job". A command given as one
-    string is a shell script.
+    string is a shell script. A unit without a command is a whole job, watched by `ichnos watch`.
     """
-    specs = json.loads(Path(path).read_text() if path != "-" else sys.stdin.read())
+    specs = json.loads(Path(path).read_text() if path != "-" else sys.stdin.read()) if path else []
     out = []
     for spec in specs:
-        cmd = spec["cmd"]
+        cmd = spec.get("cmd")
+        if cmd is None:
+            # No command: a whole job, watched from a step of its own (`ichnos watch`).
+            from .watch import WATCHED
+            out.append((Unit(spec["id"], [], keys + WATCHED, spec.get("inputs", []), portable),
+                        str(spec.get("job", spec["id"]))))
+            continue
         if isinstance(cmd, str):
             cmd = ["bash", "-eo", "pipefail", "-c", cmd]
         unit = Unit(spec["id"], cmd, spec.get("keys", []) + keys, spec.get("inputs", []), portable)
@@ -80,7 +86,7 @@ def _say(outcome: Outcome) -> str:
     if outcome.status == "hit":
         return f"ichnos: skipped {outcome.id}: nothing it read has changed (saves {outcome.saved:.1f}s)"
     text = {"pass": "passed and remembered", "fail": f"failed (exit {outcome.code})",
-            "untraced": "passed, not remembered: it could not be traced for sure",
+            "untraced": "passed, not remembered: what it read could not be told for sure",
             "impure": "passed, not remembered",
             "probation": "passed, not remembered yet",
             "flaky": "passed, not remembered: flaky"}[outcome.status]
@@ -126,7 +132,18 @@ def cmd_plan(args) -> int:
     jobs: dict[str, bool] = {}
     run: list[str] = []
     rows, saved = [], 0.0
-    for unit, job in _units(args.units, args.key, args.portable):
+    watched = [{"id": name} for name in args.watched]
+    if not args.units and not watched:
+        print("ichnos plan: give a file of units, or --watched NAME", file=sys.stderr)
+        return 2
+    units = _units(args.units, args.key, args.portable)
+    if watched:
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".json") as extra:
+            json.dump(watched, extra)
+            extra.flush()
+            units += _units(extra.name, args.key, args.portable)
+    for unit, job in units:
         record, why = (None, ["skipping is off"]) if args.no_skip else store.find(unit, snapshot)
         hit = record is not None
         jobs[job] = jobs.get(job, True) and hit
@@ -148,6 +165,33 @@ def cmd_plan(args) -> int:
             out.writelines(f"| `{u}` | `{j}` | {t.replace('|', '/')} |\n" for u, j, t in rows)
     if args.json:
         print(json.dumps({"skip": jobs, "run": run}, indent=1, sort_keys=True))
+    return 0
+
+
+def cmd_watch(args) -> int:
+    """A whole job, watched from one step to another: nothing is wrapped."""
+    from . import watch
+    from .runner import conclude
+
+    root, store = _setup(args)
+    if args.action == "start":
+        started, how = watch.start(root, args.id)
+        print(f"ichnos: watching {args.id} ({how})" if started else
+              f"ichnos: {args.id} is not watched, so it will not be remembered: {how}", file=sys.stderr)
+        if not started and os.environ.get("GITHUB_ACTIONS"):
+            print(f"::warning::Ichnos cannot watch {args.id} on this runner: {how}")
+        return 0
+    footprint, why, seconds, snapshot = watch.stop(root, args.id)
+    if args.pull:
+        # Only now: fetching the memory while the job was still watched would have counted as its doing.
+        from . import memo
+        memo.pull(root, store.path, args.pull)
+    unit = Unit(args.id, [], args.key + watch.WATCHED, [], args.portable)
+    outcome = conclude(unit, root, store, snapshot, 0, seconds, footprint, why, args.source)
+    print(_say(outcome), file=sys.stderr)
+    if footprint is not None and outcome.status == "pass":
+        print(f"ichnos: {args.id} depends on {len(footprint.files)} files read, {len(footprint.exists)} paths "
+              f"looked at and {len(footprint.listings)} folders", file=sys.stderr)
     return 0
 
 
@@ -387,11 +431,26 @@ def main(argv: list[str] | None = None) -> int:
 
     plan = sub.add_parser("plan", help="say which units of a JSON file, and which CI jobs, have nothing to do")
     _common(plan)
-    plan.add_argument("units", help="JSON file of {id, cmd, job}, or - for stdin")
+    plan.add_argument("units", nargs="?", help="JSON file of {id, cmd, job}, or - for stdin")
+    plan.add_argument("--watched", action="append", default=[], help="name of a job watched with "
+                      "`ichnos watch`, which needs no file; repeatable")
     plan.add_argument("--key", action="append", default=[])
     plan.add_argument("--portable", action="store_true")
     plan.add_argument("--json", action="store_true", help="print the answer as JSON")
     plan.set_defaults(func=cmd_plan)
+
+    watching = sub.add_parser("watch", help="remember what a whole job read, between a first step and a last "
+                              "one, containers and other people's actions included (needs eBPF)")
+    watching.add_argument("action", choices=["start", "stop"])
+    watching.add_argument("--id", required=True, help="name of the job")
+    watching.add_argument("--key", action="append", default=[])
+    watching.add_argument("--portable", action="store_true")
+    watching.add_argument("--root")
+    watching.add_argument("--store")
+    watching.add_argument("--source", default="", help="where the result comes from, for the record")
+    watching.add_argument("--pull", metavar="REMOTE", help="for stop: fetch the shared memory from this remote "
+                          "once the watching has ended")
+    watching.set_defaults(func=cmd_watch)
 
     gather = sub.add_parser("verdict", help="in a job that gathers the others: fail unless each one passed, "
                             "or was skipped because `ichnos plan` said so")
