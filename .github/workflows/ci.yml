@@ -38,13 +38,7 @@ jobs:
         run: |
           export PYTHONPATH=$PWD/src ICHNOS_TRACER=ebpf
           mkdir /tmp/r && cd /tmp/r && git init -q && mkdir data && echo a > data/a.txt && git add -A && git -c user.name=t -c user.email=t@example.org commit -qm one
-          export ICHNOS_KEEP_TRACE=1
-          python3 -m ichnos run --id u -- python3 -c "f=open('data/a.txt','r+'); f.read()" ; echo rc=$?
-          ls -la /tmp/ichnos-ebpf-*/ || true
-          for f in /tmp/ichnos-ebpf-*/trace; do echo "== $f"; sudo grep -v "^READY" $f | wc -l; sudo grep -v "^READY" $f | grep "a.txt\|mark\|exec" | cut -c1-200 | head -12; done
-          python3 -m ichnos explain --id u --show -- python3 -c "f=open('data/a.txt','r+'); f.read()" 2>&1 | head -20 || true
-          echo changed >> data/a.txt
-          python3 -m ichnos run --id u -- python3 -c "f=open('data/a.txt','r+'); f.read()" ; echo rc=$?
+          for i in $(seq 1 25); do python3 -m ichnos run --no-skip --id u$i -- cat data/a.txt 2>&1 >/dev/null | sed -E 's/u[0-9]+/u/; s/in [0-9.]+s//'; done | sort | uniq -c
       - name: Tests, traced with eBPF
         timeout-minutes: 6
         run: ICHNOS_TRACER=ebpf PYTHONPATH=src python3 -m unittest discover -s tests -v -f
