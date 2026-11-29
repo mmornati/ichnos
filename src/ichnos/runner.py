@@ -151,7 +151,9 @@ def run_units(units: list[Unit], root: Path, store: Store, snapshot: Snapshot, *
     if reasons:
         try:
             session = ebpf.Session()
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError) as error:
+            if os.environ.get("ICHNOS_TRACER") == "ebpf":
+                raise SystemExit(f"ichnos: ICHNOS_TRACER=ebpf was asked for, but {error}")
             # bpftrace is installed but cannot attach here: strace from now on.
             os.environ["ICHNOS_TRACER"] = "strace"
             for index, outcome in zip(sorted(reasons), each(with_strace, [units[i] for i in sorted(reasons)])):

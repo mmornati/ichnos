@@ -37,7 +37,7 @@ jobs:
       - name: Debug
         timeout-minutes: 5
         run: |
-          PYTHONPATH=src python3 validation/ebpf_probe.py 2
+          PYTHONPATH=src python3 validation/ebpf_probe.py
       - name: Tests, traced with eBPF
         timeout-minutes: 6
         run: ICHNOS_TRACER=ebpf PYTHONPATH=src python3 -m unittest discover -s tests -v -f

@@ -38,8 +38,8 @@ CALLS = {
     "lstat": ("lstat", "filename", None, None),
     "newstat": ("stat", "filename", None, None),
     "newlstat": ("lstat", "filename", None, None),
-    "newfstatat": ("newfstatat", "filename", "dfd", None),
-    "statx": ("statx", "filename", "dfd", None),
+    "newfstatat": ("newfstatat", "filename", "dfd", "flag"),
+    "statx": ("statx", "filename", "dfd", "flags"),
     "access": ("access", "filename", None, None),
     "faccessat": ("faccessat", "filename", "dfd", None),
     "faccessat2": ("faccessat2", "filename", "dfd", None),
@@ -61,6 +61,7 @@ CALLS = {
 }
 AT_NAMES = {"openat", "openat2", "newfstatat", "statx", "faccessat", "faccessat2", "readlinkat", "execveat"}
 F_DUPFD, F_SETFD, F_DUPFD_CLOEXEC = 0, 2, 1030
+AT_EMPTY_PATH = 0x1000
 CLOEXEC = getattr(os, "O_CLOEXEC", 0o2000000)
 
 
@@ -93,29 +94,38 @@ def program(mark: str, events: str = EVENTS) -> str:
     """The bpftrace script, for the syscalls this kernel has."""
     known = tracepoints(events)
     row = '"%llu\\t%d\\t%d\\t{name}\\t%d\\t%d\\t%d\\t%s\\t%s\\n", nsecs, pid, tid, {ret}, {a}, {b}, comm, {s}'
-    # bpftrace attaches its probes one after the other, in the order of the script or the reverse.
-    # The same probe is therefore written first and last: once both answer, all the others do.
-    ready = ('tracepoint:syscalls:sys_enter_chdir /strncmp(str(args->filename), "%s/ready", %d) == 0/ '
-             '{ printf("READY-%%s %%%%s\\n", str(args->filename)); }' % (mark, len(mark) + 6))
+    # A path is read when the call returns, not when it starts: the page that holds it may not be
+    # in memory yet when the call starts (a program that has just been started), and the read then
+    # gives nothing. Once the kernel has read the path itself, it is there.
+    def asked(what: str, body: str) -> str:
+        text = f"{mark}/{what}"
+        return ("tracepoint:syscalls:sys_exit_chdir /@c[tid] != 0 && strncmp(str(@c[tid]), \"%s\", %d) == 0/ { %s }"
+                % (text, len(text), body))
+
+    # Before bpftrace 0.21 probes are attached in the reverse order of the script. The same probe
+    # is therefore written first and last: once both answer, all the others do.
+    ready = asked("ready", 'printf("READY-%s %%s\\n", str(@c[tid]));')
     out = [
+        # Neither answers before this one is attached, so it may come before the first of the two.
+        "tracepoint:syscalls:sys_enter_chdir { @c[tid] = args->filename; }",
         ready % "A",
         # A unit asks to be watched, and the session is told to end, through paths no one else uses.
-        # One plain probe each: bpftrace 0.25 printed nothing from a condition nested in a probe.
-        'tracepoint:syscalls:sys_enter_chdir /strncmp(str(args->filename), "%s/exit", %d) == 0/ { exit(); }'
-        % (mark, len(mark) + 5),
-        'tracepoint:syscalls:sys_enter_chdir /strncmp(str(args->filename), "%s/unit/", %d) == 0/ { @p[tid] = 1; '
-        % (mark, len(mark) + 6)
-        + "printf(" + row.format(name="mark", ret="0", a="0", b="0", s="str(args->filename)") + "); }",
+        asked("exit", "exit();"),
+        asked("unit/", "@p[tid] = 1; printf(" + row.format(name="mark", ret="0", a="0", b="0", s="str(@c[tid])") + ");"),
         "tracepoint:sched:sched_process_fork /@p[args->parent_pid]/ { @p[args->child_pid] = 1;",
         '  printf("%llu\\t%d\\t%d\\tfork\\t%d\\t0\\t0\\t-\\t\\n", nsecs, pid, tid, args->child_pid); }',
-        "tracepoint:sched:sched_process_exit /@p[tid]/ { delete(@p[tid]); delete(@s[tid]); "
+        "tracepoint:sched:sched_process_exit { delete(@c[tid]); }",
+        "tracepoint:sched:sched_process_exit /@p[tid]/ { delete(@p[tid]); delete(@s[tid]); delete(@e[tid]); "
         "delete(@n[tid]); delete(@a[tid]); delete(@b[tid]); }",
-        # The path of a successful execve is gone when it returns: it is reported on the way in,
-        # and the result on the way out.
-        "tracepoint:syscalls:sys_enter_execve /@p[tid]/ { printf("
-        + row.format(name="exec", ret="0", a="0", b="0", s="str(args->filename)") + "); }",
-        "tracepoint:syscalls:sys_exit_execve /@p[tid]/ { printf("
+        # A program that could not be started is named by the call that failed. One that started
+        # has replaced the memory its name was in: the kernel's own record of it is used instead.
+        "tracepoint:syscalls:sys_enter_execve /@p[tid]/ { @e[tid] = args->filename; }",
+        "tracepoint:sched:sched_process_exec /@p[tid]/ { printf("
+        + row.format(name="exec", ret="0", a="0", b="0", s="str(args->filename)") + "); delete(@e[tid]); }",
+        "tracepoint:syscalls:sys_exit_execve /@p[tid] && args->ret == 0/ { printf("
         + row.format(name="execve", ret="args->ret", a="0", b="0", s='""') + "); }",
+        "tracepoint:syscalls:sys_exit_execve /@e[tid] != 0 && args->ret != 0/ { printf("
+        + row.format(name="execve", ret="args->ret", a="0", b="0", s="str(@e[tid])") + "); delete(@e[tid]); }",
     ]
     for trace, (name, path, a, b) in CALLS.items():
         if f"sys_enter_{trace}" not in known:
@@ -136,7 +146,7 @@ def program(mark: str, events: str = EVENTS) -> str:
                        + row.format(name=name, ret="args->ret", a="@a[tid]", b="@b[tid]", s='""')
                        + "); delete(@n[tid]); delete(@a[tid]); delete(@b[tid]); }")
     out.append(ready % "B")
-    out.append("END { clear(@p); clear(@s); clear(@n); clear(@a); clear(@b); }")
+    out.append("END { clear(@p); clear(@c); clear(@s); clear(@e); clear(@n); clear(@a); clear(@b); }")
     return "\n".join(out) + "\n"
 
 
@@ -453,7 +463,7 @@ def calls(events: list[tuple], cwd: str, strlen: int = OLD_STRLEN) -> Iterator[C
         if name == "exec":
             trying[tid] = text
             continue
-        if name == "execve":
+        if name == "execve" and ret == 0:
             text = trying.pop(tid, "")
         if name == "fork":
             if ret not in fds:  # a thread shares its process's table, a new process gets a copy
@@ -506,9 +516,12 @@ def calls(events: list[tuple], cwd: str, strlen: int = OLD_STRLEN) -> Iterator[C
             yield f"a path longer than {strlen - 2} bytes was cut short"
             continue
         if text == "":
-            if name == "execve":
-                yield "an execve whose program is not known"
-            continue  # about an open descriptor (AT_EMPTY_PATH), already seen when it was opened
+            if name in ("newfstatat", "statx") and b & AT_EMPTY_PATH:
+                continue  # about an open descriptor, already seen when it was opened
+            if ret == -errno.EFAULT or (ret == -errno.ENOENT and name != "execve"):
+                continue  # the program really passed no path, and the kernel said so
+            yield f"{name} on a path that could not be read"
+            continue
         at = name in AT_NAMES
         if text.startswith("/"):
             path = text

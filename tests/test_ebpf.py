@@ -80,7 +80,11 @@ class TestCalls(unittest.TestCase):
         self.assertIsInstance(got[6], str)
 
     def test_a_stat_of_an_open_descriptor_says_nothing_new(self):
-        self.assertEqual(self.calls([event(1, 10, 10, "newfstatat", 0, 3, 0, text="")]), [])
+        self.assertEqual(self.calls([event(1, 10, 10, "newfstatat", 0, 3, ebpf.AT_EMPTY_PATH, text="")]), [])
+
+    def test_a_path_that_could_not_be_read_is_a_doubt(self):
+        (got,) = self.calls([event(1, 10, 10, "newfstatat", 0, ebpf.AT_FDCWD, 0, text="")])
+        self.assertIsInstance(got, str)
 
 
 class TestOwners(unittest.TestCase):
@@ -113,8 +117,11 @@ class TestProgram(unittest.TestCase):
         self.assertNotIn("sys_enter_open ", text)
         self.assertIn(MARK + "/exit", text)
         lines = text.splitlines()
-        self.assertIn("READY-A", lines[0])  # the same probe first and last: see `program`
+        self.assertIn("READY-A", lines[1])  # the same probe first and last: see `program`
         self.assertIn("READY-B", lines[-2])
+        # No path is read from the program's memory when a call starts: see `program`.
+        early = [l for l in lines if "str(args->" in l and "sched_process_exec" not in l]
+        self.assertEqual(early, [])
 
 
 class TestDistrust(unittest.TestCase):

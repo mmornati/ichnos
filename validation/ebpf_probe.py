@@ -19,9 +19,6 @@ except OSError:
 os.stat("/etc/hostname")
 subprocess.run(["sh", "-c", f"cd {session.mark}/unit/6 2>/dev/null; cat /etc/hostname"], stdout=subprocess.DEVNULL)
 subprocess.run(["sh", "-c", f"cd {session.mark}/unit/8"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-subprocess.run(["strace", "-f", "-e", "trace=chdir,stat,newfstatat", "-o", "/tmp/sh.strace", "sh", "-c",
-                f"cd {session.mark}/unit/9 2>/dev/null; true"])
-print("  strace of sh:", [l.strip()[:120] for l in open("/tmp/sh.strace")][:6])
 time.sleep(2)
 subprocess.run(session.wrap(7, ["cat", "/etc/hostname"]), stdout=subprocess.DEVNULL)
 session.stop()
@@ -29,6 +26,8 @@ count = {}
 for line in open(session.trace, errors="replace"):
     if not line.startswith("READY-") and line.strip():
         parts = line.split("\t")
+        if len(parts) != 9:
+            continue
         key = (parts[3], parts[7], parts[8].strip()[-12:] if parts[3] == "mark" else "")
         count[key] = count.get(key, 0) + 1
 print("  events:", count)
