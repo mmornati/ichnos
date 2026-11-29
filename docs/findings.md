@@ -152,3 +152,18 @@ It is a Node and pnpm monorepo (Vitest, Playwright, docker), not Python.
 - **Seen working.** The change was merged in ai-nutrition-coach#80. Its own merge was the first
   case: on `main`, unit, unit-dst, build and both e2e jobs were skipped, `ci-ok` was green and
   the image was published. The whole run took 3.7 minutes, against a median of 5.9.
+
+### The run on `main`, in four repositories
+
+`ichnos passed-in-pull-request` is now merged in four repositories. In each, the merge of the
+pull request that added it was the first case, and the run on `main` skipped as expected.
+
+| Repository | Skippable, of the last 40 commits of `main` | Run on `main` after the merge | Before |
+|---|---|---|---|
+| `ai-nutrition-coach` | 15 | 3.7 min: unit, build and e2e skipped, image and publish run | 5.9 min median |
+| `graft` | 11 | 17 s: everything skipped | 6.0 min median |
+| `ai-running-coach` | 22 | 18 s: everything skipped | 3 to 11 min |
+| `leanproxy-mcp` | about 30 | Lint 30 s instead of 2.5 min. Test unchanged, about 5 min: the `test` job still runs for the Codecov base report | |
+
+"Skippable" was replayed against GitHub's records before the change, not observed over time.
+
