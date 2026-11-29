@@ -68,6 +68,7 @@ class Call:
 
 
 _LINE = re.compile(r"^(\d+)(?:<([^>]*)>)?\s+(.*)$")
+_RESULT = re.compile(r"\)\s+= ")
 _RESUMED = re.compile(r"^<\.\.\. (\w+) resumed>(.*)$")
 _ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "v": "\v", "f": "\f", '"': '"', "\\": "\\"}
 
@@ -158,8 +159,11 @@ def calls(lines) -> Iterator[Call]:
         if resumed:
             head = pending.pop(pid, None)
             body = (head if head is not None else resumed.group(1) + "(") + resumed.group(2)
-        cut = body.rfind(") = ")
+        # strace pads short calls with spaces before the result: `chdir("/x")      = 0`.
+        end = None
+        for end in _RESULT.finditer(body):
+            pass
         paren = body.find("(")
-        if cut == -1 or paren == -1 or paren > cut:
+        if end is None or paren == -1 or paren > end.start():
             continue
-        yield Call(pid, comm, body[:paren], split_args(body[paren + 1:cut]), body[cut + 4:].strip())
+        yield Call(pid, comm, body[:paren], split_args(body[paren + 1:end.start()]), body[end.end():].strip())

@@ -22,6 +22,17 @@ class TestParsing(unittest.TestCase):
         (call,) = calls(['147<cp> openat(AT_FDCWD</s>, "d/a.txt", O_RDONLY|O_NOFOLLOW) = 3</s/d/a.txt>'])
         self.assertEqual((call.pid, call.comm), (147, "cp"))
 
+    def test_a_result_that_strace_padded_with_spaces(self):
+        # Short lines are padded to a fixed column, which is common for the second half of a call.
+        lines = [
+            '114<python3> openat(AT_FDCWD</s>, "/s/VERSION", O_RDONLY|O_CLOEXEC <unfinished ...>',
+            '114<python3> <... openat resumed>)      = 7</s/VERSION>',
+            '9 chdir("/x")                     = 0',
+        ]
+        got = list(calls(lines))
+        self.assertEqual([(c.name, c.result) for c in got], [("openat", "7</s/VERSION>"), ("chdir", "0")])
+        self.assertEqual(got[0].args[2], "O_RDONLY|O_CLOEXEC")
+
     def test_a_resumed_call_whose_start_was_not_seen(self):
         (call,) = calls(["145 <... execve resumed>) = 0"])
         self.assertEqual((call.name, call.args), ("execve", []))

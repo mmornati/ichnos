@@ -115,7 +115,8 @@ class TestBasics(Case):
         self.assertEqual(self.run_unit(*cmd), "skipped")
         self.write("lib/mod.py", "VALUE = 2\n")
         self.assertEqual(self.run_unit(*cmd), "ran")
-        self.write("lib/mod.py", "VALUE = 0\n")
+        # A different length: Python trusts stale bytecode when size and second of change match.
+        self.write("lib/mod.py", "VALUE = 0  # falsy\n")
         self.assertEqual(self.run_unit(*cmd), "failed")
 
     def test_a_run_that_edits_its_own_input_is_not_remembered(self):
