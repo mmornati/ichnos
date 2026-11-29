@@ -168,7 +168,7 @@ def works() -> tuple[bool, str]:
 class Session:
     """A running bpftrace, and the file it writes."""
 
-    def __init__(self, timeout: float = 60.0):
+    def __init__(self, timeout: float = 20.0):
         self.mark = "/.ichnos-" + os.urandom(8).hex()
         self.dir = tempfile.mkdtemp(prefix="ichnos-ebpf-")
         self.trace = os.path.join(self.dir, "trace")
@@ -195,9 +195,13 @@ class Session:
             if attached and {"A:start", "B:start"} & self._seen:
                 break
             if self.process.poll() is not None or time.time() > deadline:
+                code = self.process.poll()
                 self.process.kill()
-                errors = [line for line in self._stderr().splitlines() if "ERROR" in line or "rror:" in line]
-                raise RuntimeError("bpftrace did not start: " + " ".join(errors or ["no answer in time"])[-500:])
+                said = [line for line in self._stderr().splitlines() if "ERROR" in line or "rror:" in line]
+                said = said or ["it ended with code %s" % code if code is not None else
+                                "no answer in %ds (attached: %s, echoes: %s)" % (timeout, attached, sorted(self._seen))]
+                self.close()
+                raise RuntimeError("bpftrace did not start: " + " ".join(said)[-500:])
             time.sleep(0.005)
 
     def _ping(self, token: str) -> None:
