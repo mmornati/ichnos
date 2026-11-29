@@ -54,7 +54,9 @@ def _say(outcome: Outcome) -> str:
         return f"ichnos: skipped {outcome.id}: nothing it read has changed (saves {outcome.saved:.1f}s)"
     text = {"pass": "passed and remembered", "fail": f"failed (exit {outcome.code})",
             "untraced": "passed, not remembered: tracing is unavailable here",
-            "impure": "passed, not remembered"}[outcome.status]
+            "impure": "passed, not remembered",
+            "probation": "passed, not remembered yet",
+            "flaky": "passed, not remembered: flaky"}[outcome.status]
     why = f" [{'; '.join(outcome.why[:3])}]" if outcome.why else ""
     return f"ichnos: {outcome.id} {text} in {outcome.seconds:.1f}s{why}"
 
@@ -91,7 +93,7 @@ def cmd_batch(args) -> int:
     count = lambda s: sum(o.status == s for o in outcomes)
     saved = sum(o.saved for o in outcomes)
     print(f"ichnos: {len(outcomes)} units: {count('hit')} skipped, {count('pass')} passed, {count('fail')} failed, "
-          f"{count('untraced') + count('impure')} not remembered; about {saved:.0f}s of work skipped", file=sys.stderr)
+          f"{sum(count(s) for s in ('untraced', 'impure', 'probation', 'flaky'))} not remembered; about {saved:.0f}s of work skipped", file=sys.stderr)
     if args.report:
         Path(args.report).write_text(json.dumps([o.to_json() for o in outcomes], indent=1))
     return 1 if count("fail") else 0
@@ -100,7 +102,10 @@ def cmd_batch(args) -> int:
 def cmd_explain(args) -> int:
     root, store = _setup(args)
     unit = Unit(args.id or " ".join(args.command), args.command, args.key, args.input, args.portable)
-    records = store.records(unit)
+    if store.flaky(unit):
+        print(f"{unit.id}: flaky. It gave two different results on the same files, so it always runs.")
+        return 1
+    records = [r for r in store.trusted(unit) if r.get("status", "pass") == "pass"]
     if not records:
         print(f"{unit.id}: no passing run is remembered for this exact command and keys")
         return 1

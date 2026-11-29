@@ -47,12 +47,28 @@ ignored. Ignored files are treated as build outputs, not inputs.
 | Files git ignores (local config, `node_modules`) | Declare a lockfile with `--input` |
 | The `.git` folder itself (`git describe`) | `--key "$(git describe)"` |
 | A decision made from a file's size or date alone | `--strict-stat` |
-| Flaky tests: a lucky pass is remembered | Not handled yet |
+| Flaky tests | Partly handled: see below |
 | macOS and Windows | Commands run untraced and are never skipped |
+
+## Flaky tests
+
+A test that sometimes passes is dangerous here: one lucky pass would be remembered and the test
+skipped from then on. On `ai-running-coach` this caused the only wrong skip of
+[the audit](findings.md). Three rules limit it:
+
+- **Failures are remembered too**, with their footprint. They never allow a skip.
+- **Two results on the same files mean flaky.** A pass where a failure still holds, or a failure
+  where a pass still holds, marks the unit. A marked unit always runs for 14 days.
+- **A pass right after a failure is on probation.** It has to pass once more before it can be
+  skipped, so a real fix costs one extra run.
+
+The second rule needs a run that Ichnos would have skipped, so keep a periodic full run with
+`--no-skip`: it is what catches a flaky test that was remembered. What is left uncovered is a test
+that passes twice in a row by luck while its files keep changing.
 
 ## Where the memory lives
 
-Records are small JSON files, one per passing run, named after their content. Locally they sit in
+Records are small JSON files, one per run, named after their content. Locally they sit in
 `.ichnos/memo/`, which ignores itself so it never enters a commit.
 
 To share them, `ichnos memo push` and `ichnos memo pull` use a ref on the project's own remote,
@@ -99,5 +115,4 @@ Whoever can write the memory can make CI skip a test, so writing it is as sensit
 - A GitHub Action wrapping pull, run and push.
 - Test-runner adapters that split a suite into units (`unittest` classes, `pytest` files).
 - Running the affected tests first when nothing can be skipped.
-- Flake detection: the same footprint with a different result.
 - A lighter tracer than `strace`, and anything for macOS.

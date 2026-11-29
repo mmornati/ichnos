@@ -37,6 +37,8 @@ def newest_records(store: Path) -> list[dict]:
             record = json.loads(file.read_text())
         except (OSError, ValueError):
             continue
+        if record.get("status", "pass") != "pass":
+            continue
         key = file.parent.name
         if key not in best or record.get("created", 0) > best[key].get("created", 0):
             best[key] = record

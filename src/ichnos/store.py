@@ -1,7 +1,11 @@
-"""The memory: one small JSON record per passing run, kept in a directory.
+"""The memory: one small JSON record per run worth remembering, kept in a directory.
 
 A record is never trusted on its own. It is used only if every entry of its footprint still
 matches the files at hand, so a stale or foreign record can cause a re-run but not a wrong skip.
+
+Records have a status. "pass" allows a skip. The others only ever prevent one:
+"fail" is a failed run, "probation" a pass that came right after a failure, and "flaky" marks a
+unit that gave two different results on the same files.
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ from .footprint import Footprint
 from .snapshot import Snapshot
 
 KEEP = 20  # records kept per unit: enough for a few live branches
+FLAKY_DAYS = 14  # how long a unit caught giving two results on the same files is never skipped
 
 
 @dataclass
@@ -37,9 +42,13 @@ class Unit:
         return hashlib.sha256(blob.encode()).hexdigest()
 
 
-def _signature(key: str, unit_key: str, body: dict) -> str:
-    message = unit_key + json.dumps(body, sort_keys=True)
+def _signature(key: str, unit_key: str, body: dict, status: str = "pass") -> str:
+    message = unit_key + json.dumps(body, sort_keys=True) + ("" if status == "pass" else status)
     return hmac.new(key.encode(), message.encode(), hashlib.sha256).hexdigest()
+
+
+def _status(record: dict) -> str:
+    return str(record.get("status", "pass"))
 
 
 class Store:
@@ -56,7 +65,7 @@ class Store:
     def _trusted(self, unit: Unit, record: dict) -> bool:
         if not self.signing_key:
             return True
-        expected = _signature(self.signing_key, unit.key(), record.get("footprint", {}))
+        expected = _signature(self.signing_key, unit.key(), record.get("footprint", {}), _status(record))
         return hmac.compare_digest(expected, str(record.get("signature", "")))
 
     def _dir(self, unit: Unit) -> Path:
@@ -74,11 +83,39 @@ class Store:
                     continue  # unreadable record: as if it were not there
         return sorted(out, key=lambda r: r.get("created", 0), reverse=True)
 
+    def trusted(self, unit: Unit) -> list[dict]:
+        return [r for r in self.records(unit) if self._trusted(unit, r)]
+
+    def flaky(self, unit: Unit) -> bool:
+        limit = time.time() - FLAKY_DAYS * 86400
+        return any(_status(r) == "flaky" and r.get("created", 0) > limit for r in self.trusted(unit))
+
+    def holds(self, unit: Unit, snapshot: Snapshot, status: str) -> bool:
+        """Whether a run with this status happened on the files as they are now."""
+        for record in self.trusted(unit):
+            if _status(record) != status:
+                continue
+            try:
+                if not Footprint.from_json(record["footprint"]).changes(snapshot, limit=1):
+                    return True
+            except (KeyError, TypeError, AttributeError):
+                continue
+        return False
+
+    def last_status(self, unit: Unit) -> str | None:
+        """The status of the newest run on record, markers aside."""
+        for record in self.trusted(unit):
+            if _status(record) != "flaky":
+                return _status(record)
+        return None
+
     def find(self, unit: Unit, snapshot: Snapshot) -> tuple[dict | None, list[str]]:
-        """A record whose footprint still holds, or the reasons the newest one does not."""
+        """A passing record whose footprint still holds, or the reasons the newest one does not."""
         why: list[str] = []
+        if self.flaky(unit):
+            return None, ["flaky: it gave two different results on the same files"]
         for record in self.records(unit):
-            if not self._trusted(unit, record):
+            if _status(record) != "pass" or not self._trusted(unit, record):
                 continue
             try:
                 changes = Footprint.from_json(record["footprint"]).changes(snapshot, limit=5)
@@ -89,9 +126,13 @@ class Store:
             why = why or changes
         return None, why
 
-    def put(self, unit: Unit, footprint: Footprint, seconds: float, source: str = "") -> Path:
+    def put(self, unit: Unit, footprint: Footprint, seconds: float, source: str = "",
+            status: str = "pass") -> Path:
         body = footprint.to_json()
-        digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:24]
+        named = json.dumps(body, sort_keys=True) + ("" if status == "pass" else status)
+        if status == "flaky":
+            named += str(time.time())
+        digest = hashlib.sha256(named.encode()).hexdigest()[:24]
         folder = self._dir(unit)
         folder.mkdir(parents=True, exist_ok=True)
         marker = self.path / ".gitignore"
@@ -99,8 +140,10 @@ class Store:
             marker.write_text("*\n")  # keeps the memory out of `git status` and of commits
         record = {"unit": unit.id, "created": time.time(), "seconds": round(seconds, 3), "source": source,
                   "footprint": body}
+        if status != "pass":
+            record["status"] = status
         if self.signing_key:
-            record["signature"] = _signature(self.signing_key, unit.key(), body)
+            record["signature"] = _signature(self.signing_key, unit.key(), body, status)
         target = folder / f"{digest}.json"
         tmp = folder / f".{digest}.{os.getpid()}.tmp"
         tmp.write_text(json.dumps(record, sort_keys=True))
