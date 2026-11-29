@@ -182,5 +182,30 @@ class TestCopies(Case):
                                 "cat \"$d/again/a.txt\""])
 
 
+class TestSuites(Case):
+    def test_a_suite_is_split_and_only_the_touched_class_runs_again(self):
+        self.write("tests/__init__.py", "")
+        self.write("tests/test_things.py",
+                   "import unittest\n"
+                   "class A(unittest.TestCase):\n"
+                   "    def test_a(self): self.assertEqual(open('data/a.txt').read(), 'a')\n"
+                   "class B(unittest.TestCase):\n"
+                   "    def test_b(self): self.assertEqual(open('data/b.txt').read(), 'b')\n")
+        env = dict(os.environ, PYTHONPATH=SRC)
+
+        def ichnos(*args, stdin=None):
+            return subprocess.run([sys.executable, "-m", "ichnos", *args], cwd=self.root, env=env, input=stdin,
+                                  capture_output=True, text=True)
+
+        units = ichnos("units", "unittest", "tests").stdout
+        self.assertIn("tests.test_things.A", units)
+        self.assertIn("2 passed", ichnos("batch", "-", stdin=units).stderr)
+        self.assertIn("2 skipped", ichnos("batch", "-", stdin=units).stderr)
+        self.write("data/b.txt", "broken")
+        result = ichnos("batch", "-", stdin=units)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("1 skipped, 0 passed, 1 failed", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

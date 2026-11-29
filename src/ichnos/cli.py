@@ -120,6 +120,15 @@ def cmd_explain(args) -> int:
     return 0
 
 
+def cmd_units(args) -> int:
+    from . import units
+
+    root = Path(args.root).resolve() if args.root else git_root(Path.cwd())
+    make = units.unittest_classes if args.runner == "unittest" else units.pytest_files
+    print(json.dumps(make(root, args.folders or ["tests"]), indent=1))
+    return 0
+
+
 def cmd_estimate(args) -> int:
     from .estimate import newest_records, replay
 
@@ -199,6 +208,12 @@ def main(argv: list[str] | None = None) -> int:
     explain.add_argument("--show", action="store_true", help="list everything it depends on")
     explain.add_argument("command", nargs=argparse.REMAINDER)
     explain.set_defaults(func=cmd_explain)
+
+    units = sub.add_parser("units", help="split a test suite into units, as JSON for `ichnos batch`")
+    units.add_argument("runner", choices=["unittest", "pytest"])
+    units.add_argument("folders", nargs="*")
+    units.add_argument("--root")
+    units.set_defaults(func=cmd_units)
 
     estimate = sub.add_parser("estimate", help="replay git history to say how much would have been skipped")
     estimate.add_argument("--commits", type=int, default=100)
