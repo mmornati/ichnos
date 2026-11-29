@@ -54,14 +54,15 @@
   },
   {
    "id": "pulls",
-   "min": 9,
+   "min": 12,
    "chapter": {
     "en": "On pull requests"
    },
    "en": [
     "New in this version: on a pull request, a first job decides before the others start.",
     "Edit a page of documentation, and the tests are never started.",
-    "And a job made of many steps, or of containers, is watched as a whole, by the kernel itself."
+    "And a job made of many steps, or of containers, is watched as a whole, by the kernel itself.",
+    "On a real project, a sixteen-minute job started a fifth less often than with its hand-written filter."
    ]
   },
   {
@@ -85,7 +86,7 @@
    "en": [
     "Now the honest part.",
     "Tracing costs time: about thirty percent more with eBPF, and double with strace.",
-    "On tightly coupled code, most tests still run. That mode is experimental."
+    "On short jobs, and on tightly coupled code, it saves nothing. So measure before you adopt it."
    ]
   },
   {

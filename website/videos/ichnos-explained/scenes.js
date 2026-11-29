@@ -40,6 +40,8 @@ const STR = {
     qNot: "not started", qRuns: "runs",
     qWatch: "watched as a whole, by inode",
     qWatchS: "steps · other people's actions · containers",
+    qReal: "a 16-minute job, 166 real pushes", qHand: "hand-written filter", qIch: "Ichnos",
+    qHandV: "137 starts", qIchV: "110 starts",
     mTitle: "Measured, not promised",
     mSkips: "skipped tests, run again to check",
     mCond: "ai-running-coach · 12 merges · 29 November 2026",
@@ -50,7 +52,7 @@ const STR = {
     lCond: "1,140 test classes · three GitHub runners · 29 November 2026",
     lPlain: "no tracing", lE: "eBPF", lS: "strace",
     lPlainV: "1×", lEV: "1.3×", lSV: "1.8× to 2×",
-    lCoupled: "tightly coupled code: most tests still run",
+    lCoupled: "short jobs, tightly coupled code: nothing saved",
     lStamp: "EXPERIMENTAL",
     sTitle: "Start with the safe one",
     s1: "a few lines in a workflow", s2: "nothing stored", s3: "no write access",
@@ -228,7 +230,7 @@ function sWays(t, d, cues) {
 }
 
 function sPulls(t, d, cues) {
-  const a1 = at(cues, 1, 5.5), a2 = at(cues, 2, 9.5);
+  const a1 = at(cues, 1, 5.5), a2 = at(cues, 2, 9.5), a3 = at(cues, 3, 15);
   title(S.qTitle, seg(t, 0.2, 0.9));
 
   // The change: one page of documentation.
@@ -268,6 +270,16 @@ function sPulls(t, d, cues) {
   track(100, 506, 40, 0, C.ink, kw, 3.6);
   text(S.qWatch, 140, 504, { size: 31, weight: 700, font: SERIF, color: C.ink, alpha: kw });
   text(S.qWatchS, 140, 544, { size: 21, color: C.soft, alpha: seg(t, a2 + 0.6, a2 + 1.2) });
+
+  // Measured: starts of a long job, against the filter it replaces. To scale.
+  const x0 = 870, unit = 215 / 137;
+  text(S.qReal, 700, 488, { size: 15, font: MONO, color: C.faint, alpha: seg(t, a3, a3 + 0.5) });
+  [[S.qHand, S.qHandV, 137, C.faint, 0.3], [S.qIch, S.qIchV, 110, C.accent, 1.6]].forEach(([name, value, n, color, off], i) => {
+    const k = outCubic(seg(t, a3 + off, a3 + off + 0.9)), y = 506 + i * 40;
+    text(name, 700, y + 19, { size: 17, color: C.soft, alpha: seg(t, a3 + off - 0.1, a3 + off + 0.4) });
+    panel(x0, y, unit * n * k, 24, { r: 0, fill: color, stroke: false });
+    text(value, x0 + unit * n * k + 10, y + 18, { size: 16, weight: 600, font: MONO, color: i ? C.warn : C.ink, alpha: seg(t, a3 + off + 0.7, a3 + off + 1.1) });
+  });
 }
 
 function sProof(t, d, cues) {

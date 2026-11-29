@@ -14,7 +14,7 @@ measured before trusting the rest.
 |---|---|
 | Stop repeating on `main` what a pull request just passed | [Getting started](getting-started.md) |
 | Not start the jobs a pull request cannot affect | [Skipping jobs on pull requests](pull-requests.md) |
-| See it explained in a minute and a half | [The video](video.md) |
+| See it explained in under two minutes | [The video](video.md) |
 | Understand footprints, the tracers and the trust model | [How it works](design.md) |
 | Know what was measured, and how | [What was measured](findings.md) |
 

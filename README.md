@@ -10,7 +10,7 @@ Status: early prototype, version 0.2.0. The safest mode is in service on four re
 is shown to be correct on a real project; whether it saves time depends on the repository, and
 [what was measured](docs/findings.md) says how to tell.
 
-**[Website](https://mmornati.github.io/ichnos/)** · **[Video, 80 seconds](https://mmornati.github.io/ichnos/videos/ichnos-explained/)** · **[Getting started](docs/getting-started.md)** · **[On pull requests](docs/pull-requests.md)** · [How it works](docs/design.md) · [What was measured](docs/findings.md)
+**[Website](https://mmornati.github.io/ichnos/)** · **[Video, 105 seconds](https://mmornati.github.io/ichnos/videos/ichnos-explained/)** · **[Getting started](docs/getting-started.md)** · **[On pull requests](docs/pull-requests.md)** · [How it works](docs/design.md) · [What was measured](docs/findings.md)
 
 ```bash
 ichnos run --id unit-tests -- python -m unittest discover tests
