@@ -246,4 +246,4 @@ Effort figures are rough guesses for one person working with an agent.
 - [GitHub: conditions and skipped jobs](https://docs.github.com/en/actions/how-tos/writing-workflows/choosing-when-your-workflow-runs/using-conditions-to-control-job-execution)
 - [Nx 22.7 release](https://nx.dev/blog/nx-22-7-release), [Nx 2026 roadmap](https://nx.dev/blog/nx-2026-roadmap), [Nx PR #37547](https://github.com/nrwl/nx/pull/37547)
 - [`github-action-skip-if-passed`](https://github.com/kibalabs/github-action-skip-if-passed), [`s3-cache-action`](https://github.com/pleo-io/s3-cache-action/blob/main/README.md)
-- Spike scripts and raw mutation results: [`spike/`](../spike/README.md)
+- Spike scripts and raw mutation results: [`spike/`](https://github.com/mmornati/ichnos/blob/main/spike/README.md)

@@ -1,0 +1,71 @@
+# Documentation site (MkDocs Material). Built by scripts/build-site.sh: the landing page (website/)
+# at the root of https://mmornati.github.io/ichnos/ and this documentation, from docs/, under /docs/.
+
+site_name: Ichnos
+site_description: "Skip CI work whose inputs did not change, with no path filter to maintain."
+site_author: Marco Mornati
+site_url: https://mmornati.github.io/ichnos/docs/
+
+repo_name: mmornati/ichnos
+repo_url: https://github.com/mmornati/ichnos
+edit_uri: edit/main/docs/
+
+copyright: Licensed under the MIT licence. Not affiliated with GitHub.
+
+theme:
+  name: material
+  language: en
+  font: false
+  logo: assets/mark.svg
+  favicon: assets/favicon.svg
+  icon:
+    repo: fontawesome/brands/github
+  palette:
+    scheme: default
+    primary: custom
+    accent: custom
+  features:
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - toc.follow
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.action.edit
+
+extra:
+  homepage: https://mmornati.github.io/ichnos/
+  generator: false
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/mmornati/ichnos
+
+extra_css:
+  - stylesheets/extra.css
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+      title: On this page
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.superfences
+
+plugins:
+  - search
+
+not_in_nav: |
+  /feasibility-and-plan.md
+
+nav:
+  - Home: index.md
+  - Getting started: getting-started.md
+  - Ichnos, explained (video): video.md
+  - How it works: design.md
+  - What was measured: findings.md

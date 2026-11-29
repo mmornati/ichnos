@@ -1,0 +1,33 @@
+/* The documentation wears the landing page's survey plate: paper, sepia ink, one red. */
+@import url("https://fonts.googleapis.com/css2?family=Cardo:ital,wght@0,400;0,700;1,400&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap");
+
+:root, [data-md-color-scheme="default"] {
+  --md-text-font: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --md-code-font: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+  --md-default-bg-color: #f2f2ec;
+  --md-default-fg-color: #1d1a16;
+  --md-default-fg-color--light: #453e35;
+  --md-default-fg-color--lighter: #62594c;
+  --md-default-fg-color--lightest: #b9bbb0;
+  --md-primary-fg-color: #d8d9d2;
+  --md-primary-bg-color: #1d1a16;
+  --md-primary-bg-color--light: #453e35;
+  --md-accent-fg-color: #8f2a14;
+  --md-typeset-a-color: #8f2a14;
+  --md-code-bg-color: #e7e8e0;
+  --md-code-fg-color: #1d1a16;
+  --md-footer-bg-color: #262019;
+  --md-footer-bg-color--dark: #1d1812;
+}
+.md-header { border-bottom: 1px solid #b9bbb0; box-shadow: none; }
+.md-header__title { font-family: "Cardo", Georgia, serif; font-weight: 700; font-size: 1.15rem; }
+.md-typeset h1, .md-typeset h2, .md-typeset h3 { font-family: "Cardo", Georgia, serif; font-weight: 700; color: #1d1a16; letter-spacing: -.01em; }
+.md-typeset h1 { font-size: 2.4em; line-height: 1.1; }
+.md-typeset a { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: .2em; }
+.md-typeset table:not([class]) { border: 1px solid #b9bbb0; font-size: .78rem; }
+.md-typeset table:not([class]) th { background: #e7e8e0; color: #1d1a16; }
+.md-typeset blockquote { border-left: 1px solid #1d1a16; color: #1d1a16; font-family: "Cardo", Georgia, serif; font-size: 1.25em; }
+.md-search__input { background: #f2f2ec; }
+::selection { background: #b3391f; color: #fff; }
+.video-frame { container-type: inline-size; border: 1px solid #b9bbb0; }
+.video-frame iframe { display: block; width: 100%; height: calc(56.25cqw + 40px); border: 0; }

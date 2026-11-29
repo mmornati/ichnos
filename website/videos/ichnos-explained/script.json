@@ -1,0 +1,92 @@
+{
+ "langs": [
+  "en"
+ ],
+ "scenes": [
+  {
+   "id": "problem",
+   "min": 7,
+   "lead": 0.8,
+   "chapter": {
+    "en": "The problem"
+   },
+   "en": [
+    "Your pipeline runs on every change, even when nothing it depends on has moved.",
+    "So you write path filters by hand.",
+    "And six months later, they are wrong."
+   ]
+  },
+  {
+   "id": "rule",
+   "min": 6,
+   "chapter": {
+    "en": "One rule"
+   },
+   "en": [
+    "Ichnos replaces them with one rule.",
+    "A command that passed is not run again while everything it read is unchanged."
+   ]
+  },
+  {
+   "id": "footprint",
+   "min": 8,
+   "chapter": {
+    "en": "The footprint"
+   },
+   "en": [
+    "What a command read is its footprint.",
+    "The files it opened, the folders it listed, and the files it looked for and did not find.",
+    "Change one of them, and it runs again."
+   ]
+  },
+  {
+   "id": "ways",
+   "min": 9,
+   "chapter": {
+    "en": "Three ways to use it"
+   },
+   "en": [
+    "There are three ways to use it, from the safest to the boldest.",
+    "Ask GitHub whether the pull request already passed on the same files.",
+    "Remember a whole tree, for what cannot be traced.",
+    "Or trace every single command."
+   ]
+  },
+  {
+   "id": "proof",
+   "min": 9,
+   "chapter": {
+    "en": "What was measured"
+   },
+   "en": [
+    "On a real project, every skipped test was run again to check.",
+    "Eight thousand one hundred and twenty-six skips. Not one was wrong.",
+    "And after a merge, the run on main dropped from six minutes to seventeen seconds."
+   ]
+  },
+  {
+   "id": "limits",
+   "min": 8,
+   "chapter": {
+    "en": "What is still experimental"
+   },
+   "en": [
+    "Now the honest part.",
+    "Tracing costs time: about thirty percent more with eBPF, and double with strace.",
+    "On tightly coupled code, most tests still run. That mode is experimental."
+   ]
+  },
+  {
+   "id": "start",
+   "min": 7,
+   "tail": 1.6,
+   "chapter": {
+    "en": "Try it"
+   },
+   "en": [
+    "So start with the safe one: a few lines in a workflow, nothing stored, no write access.",
+    "Ichnos is open source. Follow the tracks."
+   ]
+  }
+ ]
+}
