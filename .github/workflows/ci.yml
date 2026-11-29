@@ -37,25 +37,15 @@ jobs:
       - name: Debug
         timeout-minutes: 4
         run: |
-          M=/.ichnos-0123456789abcdef
-          cat > /tmp/m.bt <<EOF
-          tracepoint:syscalls:sys_enter_chdir { printf("any-enter %s [%s]\n", comm, str(args->filename)); @c[tid] = args->filename; }
-          tracepoint:syscalls:sys_exit_chdir /@c[tid] != 0/ { printf("any-exit %s [%s]\n", comm, str(@c[tid])); }
-          tracepoint:syscalls:sys_enter_chdir /strncmp(str(args->filename), "$M/unit/", 31) == 0/ { printf("enter-31 %s\n", comm); }
-          tracepoint:syscalls:sys_enter_chdir /strncmp(str(args->filename), "$M/", 26) == 0/ { printf("enter-26 %s\n", comm); }
-          tracepoint:syscalls:sys_exit_chdir /@c[tid] != 0 && strncmp(str(@c[tid]), "$M/unit/", 31) == 0/ { printf("exit-31 %s\n", comm); }
-          tracepoint:syscalls:sys_exit_chdir /@c[tid] != 0 && strncmp(str(@c[tid]), "$M/", 26) == 0/ { printf("exit-26 %s\n", comm); }
-          EOF
-          sed -i 's/^ *//' /tmp/m.bt
-          sudo timeout -s INT 8 bpftrace /tmp/m.bt > /tmp/mini.log 2>&1 &
-          sleep 4
-          sh -c "cd $M/unit/1 2>/dev/null; true"
-          bash -c "cd $M/unit/2 2>/dev/null; true"
-          python3 -c "import os
-          try: os.chdir('$M/unit/3')
-          except OSError: pass"
-          python3 -c "import subprocess; subprocess.run(['sh', '-c', 'cd $M/unit/4 2>/dev/null; true'])"
-          sleep 5; grep -v "WARNING\|~~\|^tracepoint\|discarded" /tmp/mini.log | cut -c1-150 | head -40
+          nproc; for f in possible online present; do echo "$f: $(cat /sys/devices/system/cpu/$f)"; done
+          for rb in default 64; do
+            echo "== ring buffer pages: $rb"
+            E=X=1; [ $rb = default ] || E=BPFTRACE_PERF_RB_PAGES=$rb
+            sudo env $E timeout -s INT 8 bpftrace -e 'tracepoint:syscalls:sys_enter_chdir { printf("seen cpu%d %s [%s]\n", cpu, comm, str(args->filename)); }' > /tmp/mini.log 2>&1 &
+            sleep 4
+            for c in 0 1 2 3; do for i in 1 2 3; do taskset -c $c sh -c "cd /.zz/cpu$c/$i 2>/dev/null; true"; done; done
+            sleep 5; grep -v "WARNING\|~~\|^tracepoint\|discarded" /tmp/mini.log | cut -c1-150 | grep -v sessionclean | head -20
+          done
       - name: Tests, traced with eBPF
         timeout-minutes: 6
         run: ICHNOS_TRACER=ebpf PYTHONPATH=src python3 -m unittest discover -s tests -v -f
