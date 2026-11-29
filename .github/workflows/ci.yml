@@ -31,6 +31,11 @@ jobs:
         run: |
           command -v bpftrace >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq bpftrace; }
           bpftrace --version
+      - name: Debug
+        run: |
+          PYTHONPATH=src python3 -c "from ichnos import ebpf; open('/tmp/p.bt','w').write(ebpf.program('/.ichnos-x'))"
+          uname -r
+          sudo env BPFTRACE_MAX_STRLEN=200 timeout 20 bpftrace -v /tmp/p.bt 2>&1 | grep -v "^#" | tail -60 || true
       # Must say that eBPF is usable: the next step would otherwise quietly fall back to strace.
       - name: eBPF works on this runner
         run: PYTHONPATH=src python3 -m ichnos doctor | tee /dev/stderr | grep -q "eBPF usable.*yes"
