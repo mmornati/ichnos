@@ -57,7 +57,7 @@ request could write.
 |---|---|
 | Tool versions, runner image, environment variables | Pass them with `--key` |
 | The network, the clock, randomness | Keep a periodic full run with `--no-skip` |
-| Tests with a time limit: tracing slows them (1.2× to 2×) and one may time out | Raise the limit when `ICHNOS=1` is set, or use `--whole-tree` |
+| Tests with a time limit: tracing slows them (1.2× to 3×) and one may time out | Raise the limit when `ICHNOS=1` is set, or use `--whole-tree` |
 | Files git ignores (local config, `node_modules`) | Declare a lockfile with `--input` |
 | The `.git` folder itself (`git describe`) | `--key "$(git describe)"` |
 | A decision made from a file's size or date alone | `--strict-stat` |
@@ -128,4 +128,5 @@ Whoever can write the memory can make CI skip a test, so writing it is as sensit
 
 - Test-runner adapters that split a suite into units (`unittest` classes, `pytest` files).
 - Running the affected tests first when nothing can be skipped.
-- A lighter tracer than `strace`, and anything for macOS.
+- A lighter tracer than `strace` (eBPF or a preloaded library): `strace` is four fifths of the overhead.
+- Anything for macOS.

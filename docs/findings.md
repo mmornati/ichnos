@@ -70,6 +70,22 @@ Tracing costs 1.6× here. A merge that touches a module read by most tests runs 
 and those merges cancel the gain of the others. The elapsed times of the final run are not used:
 other work was running on the machine.
 
+### Where the tracing time goes
+
+60 classes of `ai-running-coach` taken at random, one at a time:
+
+| | Seconds | Relative |
+|---|---|---|
+| Plain | 59.5 | 1× |
+| Under `strace`, as Ichnos runs it | 125.1 | 2.1× |
+| Under `strace` without `--seccomp-bpf` | 179.7 | 3.0× |
+| Ichnos reading the traces afterwards | 14.6 | +0.25× |
+
+`strace` itself is four fifths of the cost. A class makes about 24,000 traced calls, and in the
+trace examined 71% of them are `newfstatat`: Python probing for modules. A quarter of all lines
+are a `stat` of an already open file, which tells Ichnos nothing, but `strace` cannot filter on
+arguments. Getting well under 2× needs another tracer (eBPF, or a preloaded library), not tuning.
+
 ## How much it saves
 
 `ichnos estimate` replays the last 100 commits of the main line against today's footprints.
@@ -105,6 +121,13 @@ of it if the pull request's results are in the shared memory.
 Durations are whole workflow runs, setup included. All these repositories are public, so the gain
 is waiting time, not money.
 
+### `ai-running-coach`, the run on `main`
+
+The same question, asked to GitHub with `ichnos passed-in-pull-request` for the last 40 commits of
+`main` and every job of the Tests workflow (3 to 11 minutes per run): 11 would not have repeated
+them, 18 came from a pull request that was not up to date, and 11 from a pull request on which not
+all of those jobs ran.
+
 Only the two repositories in the previous section were traced with a passing result.
 
 ### `ai-nutrition-coach`
@@ -114,8 +137,11 @@ It is a Node and pnpm monorepo (Vitest, Playwright, docker), not Python.
 - **Tracing follows Node.** One traced `pnpm test` gave a footprint of 898 of the 1,323 files,
   among them `docs/`, `infra/nginx` and the workflow files that the repository's hand-written
   path filter lists by hand as "read by the unit tests".
-- **A time-limited test failed under tracing** (5 s limit, took 7.9 s). The machine was busy with
-  the audit at the time, so this needs to be measured again before blaming the tracing alone.
+- **Tracing is expensive on Node.** On an idle machine, `pnpm test` takes 57 to 78 s plain. Traced,
+  the command takes 115 to 187 s (2× to 2.4×) and Ichnos then needs about 50 s more to read the
+  trace, so close to 3× in all.
+- **Time limits break.** One test with a 5 s limit took 10 s under tracing and failed in one traced
+  run out of two. Another test of the suite is flaky in the container even without tracing.
 - **As a single unit the suite reads two thirds of the repository**, so tracing would add little
   over the existing path filter. Splitting it per test file was not tried.
 - **The sure gain needs no tracing.** `ichnos passed-in-pull-request` asks GitHub whether the
