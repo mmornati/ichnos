@@ -40,6 +40,7 @@ class Snapshot:
         self.gitlinks = gitlinks or set()
         self.dirs: dict[str, set[str]] = {"": set()}
         self.signatures: dict[str, tuple[int, int]] = {}
+        self._tree: str | None = None
         for path in files:
             child = path
             for parent in parents(path):
@@ -125,6 +126,15 @@ class Snapshot:
         return cls(files, links, gitlinks)
 
     # -- queries -----------------------------------------------------------
+    def tree(self) -> str:
+        """One hash for every visible file and its content."""
+        if self._tree is None:
+            digest = hashlib.sha1()
+            for path in sorted(self.files):
+                digest.update(os.fsencode(path) + b"\0" + self.files[path].encode() + b"\n")
+            self._tree = digest.hexdigest()
+        return self._tree
+
     def kind(self, path: str) -> str | None:
         if path in self.files:
             return "file"

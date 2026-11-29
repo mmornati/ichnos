@@ -42,3 +42,13 @@ jobs:
           run: |
             ichnos run --id parsing -- env PYTHONPATH=src python3 -m unittest discover -s tests -p "test_strace.py"
             ichnos run --id snapshots -- env PYTHONPATH=src python3 -m unittest discover -s tests -p "test_snapshot.py"
+      - id: before
+        uses: ./
+        with:
+          seen: demo-job
+      - name: A job tracing cannot follow, skipped when these exact files already passed it
+        if: steps.before.outputs.seen != 'true'
+        run: echo "pretend this is a docker build"
+      - uses: ./
+        with:
+          remember: demo-job

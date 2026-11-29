@@ -31,7 +31,8 @@ class Outcome:
 
 
 def run_unit(unit: Unit, root: Path, store: Store, snapshot: Snapshot, *, skip: bool = True,
-             strict_stat: bool = False, quiet: bool = False, cwd: Path | None = None, source: str = "") -> Outcome:
+             strict_stat: bool = False, quiet: bool = False, cwd: Path | None = None, source: str = "",
+             whole_tree: bool = False) -> Outcome:
     record, why = store.find(unit, snapshot) if skip else (None, ["skipping is off"])
     if record is not None:
         return Outcome(unit.id, "hit", saved=record.get("seconds", 0.0))
@@ -39,6 +40,15 @@ def run_unit(unit: Unit, root: Path, store: Store, snapshot: Snapshot, *, skip: 
     env = dict(os.environ, ICHNOS="1")
     out = subprocess.DEVNULL if quiet else None
     start = time.time()
+    if whole_tree:
+        # No tracing: the result is tied to every file, so it is only reused on identical files.
+        code = subprocess.run(unit.argv, cwd=cwd, env=env, stdout=out, stderr=out).returncode
+        seconds = time.time() - start
+        if code == 0 and Snapshot.worktree(root).tree() != snapshot.tree():
+            return Outcome(unit.id, "impure", 0, seconds, why=["the run changed files of the repository"])
+        if code == 0:
+            store.put(unit, Footprint(tree=snapshot.tree()), seconds, source)
+        return Outcome(unit.id, "pass" if code == 0 else "fail", code, seconds, why=why, entries=1)
     if not strace.capabilities()["available"]:
         code = subprocess.run(unit.argv, cwd=cwd, env=env, stdout=out, stderr=out).returncode
         return Outcome(unit.id, "untraced" if code == 0 else "fail", code, time.time() - start, why=why)

@@ -42,14 +42,19 @@ class Footprint:
     absent: list[str] = field(default_factory=list)
     # Reads git could not see (ignored or generated files): not checked, reported for awareness.
     unseen: int = 0
+    # Set for a result that depends on every file of the repository, known without tracing.
+    tree: str = ""
 
     def to_json(self) -> dict:
-        return {"files": self.files, "exists": self.exists, "listings": self.listings, "absent": sorted(self.absent)}
+        data = {"files": self.files, "exists": self.exists, "listings": self.listings, "absent": sorted(self.absent)}
+        if self.tree:
+            data["tree"] = self.tree
+        return data
 
     @classmethod
     def from_json(cls, data: dict) -> "Footprint":
         return cls(dict(data.get("files", {})), dict(data.get("exists", {})), dict(data.get("listings", {})),
-                   list(data.get("absent", [])))
+                   list(data.get("absent", [])), tree=str(data.get("tree", "")))
 
     def changes(self, snapshot: Snapshot, limit: int = 0) -> list[str]:
         """What differs between this footprint and a snapshot. Empty means the result still holds."""
@@ -59,6 +64,8 @@ class Footprint:
             out.append(text)
             return bool(limit) and len(out) >= limit
 
+        if self.tree and snapshot.tree() != self.tree and add("the files of the repository are not the same"):
+            return out
         for path, sha in self.files.items():
             now = snapshot.files.get(path)
             if now != sha and add(f"{path} {'changed' if now else 'was removed'}"):
@@ -76,7 +83,7 @@ class Footprint:
         return out
 
     def size(self) -> int:
-        return len(self.files) + len(self.exists) + len(self.listings) + len(self.absent)
+        return len(self.files) + len(self.exists) + len(self.listings) + len(self.absent) + bool(self.tree)
 
 
 @dataclass

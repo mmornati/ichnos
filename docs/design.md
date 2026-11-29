@@ -38,12 +38,20 @@ ignored. Ignored files are treated as build outputs, not inputs.
 - **A run that modifies a file it read is not remembered.**
 - **Symlinks and submodules** inside the repository become dependencies on the link itself.
 
+### Without tracing: the whole tree
+
+`ichnos run --whole-tree`, `ichnos seen` and `ichnos remember` tie a result to one hash of every
+visible file instead of a traced footprint. Such a result is reused only on identical files:
+the merge commit of a pull request that `main` did not move under, or a re-run. It is the
+fallback for what `strace` cannot follow (a docker build happens in the daemon) or slows too much.
+
 ### Known gaps
 
 | Not tracked | What to do |
 |---|---|
 | Tool versions, runner image, environment variables | Pass them with `--key` |
 | The network, the clock, randomness | Keep a periodic full run with `--no-skip` |
+| Tests with a time limit: tracing slows them (1.2× to 2×) and one may time out | Raise the limit when `ICHNOS=1` is set, or use `--whole-tree` |
 | Files git ignores (local config, `node_modules`) | Declare a lockfile with `--input` |
 | The `.git` folder itself (`git describe`) | `--key "$(git describe)"` |
 | A decision made from a file's size or date alone | `--strict-stat` |

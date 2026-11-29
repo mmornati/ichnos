@@ -57,3 +57,29 @@ Keep one scheduled workflow that passes `--no-skip`: it catches what tracing can
 network, tool versions) and flaky tests. Whoever can write the shared memory can make CI skip a
 test: read [the trust section](docs/design.md#trust) before using this on a repository that takes
 pull requests from people you do not know.
+
+### Jobs that cannot be traced
+
+A docker build, a browser test or a job made of several `uses:` steps cannot be wrapped in one
+traced command. For those, Ichnos can still remember that *these exact files* already passed:
+
+```yaml
+- id: ichnos
+  uses: mmornati/ichnos@main
+  with:
+    seen: e2e
+- if: steps.ichnos.outputs.seen != 'true'
+  run: pnpm exec playwright test
+```
+
+and, in a job that runs once the others have passed:
+
+```yaml
+- uses: mmornati/ichnos@main
+  with:
+    remember: e2e
+```
+
+This skips the run on `main` when a pull request already passed on the same files, and re-runs of
+an unchanged commit. It needs no tracing, costs nothing at run time, and only the remembering job
+needs write access. `ichnos run --whole-tree -- command` does the same for a single command.

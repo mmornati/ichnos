@@ -9,7 +9,20 @@ inputs:
     description: >
       Shell script to run. Use `ichnos run --id NAME -- command` or `ichnos batch` inside it:
       a plain command is run as usual and never skipped.
-    required: true
+    required: false
+    default: ""
+  seen:
+    description: >
+      Names of jobs, separated by spaces. Sets the output `seen` to `true` when these exact files
+      already passed all of them. Nothing is traced and nothing is published: read access is enough.
+    required: false
+    default: ""
+  remember:
+    description: >
+      Names of jobs, separated by spaces, to record as passed on these exact files. Use it in a
+      job that runs after them and runs nothing else, so that only this job needs write access.
+    required: false
+    default: ""
   signing-key:
     description: Secret used to sign remembered runs. With it, unsigned ones are ignored.
     required: false
@@ -29,6 +42,11 @@ inputs:
     required: false
     default: "."
 
+outputs:
+  seen:
+    description: "`true` when the files at hand already passed every job named in `seen`."
+    value: ${{ steps.seen.outputs.seen }}
+
 runs:
   using: composite
   steps:
@@ -36,8 +54,9 @@ runs:
       shell: bash
       env:
         ICHNOS_HOME: ${{ github.action_path }}
+        ICHNOS_TRACES: ${{ inputs.run }}
       run: |
-        command -v strace >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq strace; }
+        [ -z "$ICHNOS_TRACES" ] || command -v strace >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq strace; }
         bin="$RUNNER_TEMP/ichnos-bin"
         mkdir -p "$bin"
         # A wrapper, not `pip install`: nothing is added to the project's own Python environment.
@@ -46,7 +65,7 @@ runs:
           > "$bin/ichnos"
         chmod +x "$bin/ichnos"
         echo "$bin" >> "$GITHUB_PATH"
-        "$bin/ichnos" doctor || echo "::warning::Ichnos cannot trace on this runner, so everything runs and nothing is skipped."
+        [ -z "$ICHNOS_TRACES" ] || "$bin/ichnos" doctor || echo "::warning::Ichnos cannot trace on this runner, so everything runs and nothing is skipped."
 
     - name: Fetch the shared memory
       shell: bash
@@ -56,7 +75,32 @@ runs:
       run: |
         ichnos memo pull --remote "$ICHNOS_REMOTE" || echo "::warning::Ichnos could not fetch the shared memory."
 
+    - name: Were these files seen before
+      id: seen
+      if: inputs.seen != ''
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        ICHNOS_SIGNING_KEY: ${{ inputs.signing-key }}
+        ICHNOS_JOBS: ${{ inputs.seen }}
+      run: |
+        args=(); for job in $ICHNOS_JOBS; do args+=(--id "$job"); done
+        ichnos seen --quiet "${args[@]}"
+
+    - name: Remember that these files passed
+      if: inputs.remember != ''
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        ICHNOS_SIGNING_KEY: ${{ inputs.signing-key }}
+        ICHNOS_JOBS: ${{ inputs.remember }}
+        ICHNOS_SOURCE: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        args=(); for job in $ICHNOS_JOBS; do args+=(--id "$job"); done
+        ichnos remember --source "$ICHNOS_SOURCE" "${args[@]}"
+
     - name: Run
+      if: inputs.run != ''
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
@@ -69,7 +113,8 @@ runs:
 
     - name: Publish the shared memory
       if: >-
-        always() && (inputs.publish == 'always' || (inputs.publish == 'auto' &&
+        always() && (inputs.run != '' || inputs.remember != '') &&
+        (inputs.publish == 'always' || (inputs.publish == 'auto' &&
         (github.event_name != 'pull_request' ||
         github.event.pull_request.head.repo.full_name == github.repository)))
       shell: bash
