@@ -261,6 +261,21 @@ class TestFlaky(Case):
         self.assertEqual(self.run_unit(*cmd), "skipped")
 
 
+    def test_a_failure_on_another_branch_does_not_put_this_one_on_probation(self):
+        from unittest import mock
+        cmd = self.script("import sys; sys.exit(open('data/a.txt').read() != 'good')")
+        with mock.patch.dict(os.environ, {"ICHNOS_REF": "broken-pull-request"}):
+            self.assertEqual(self.run_unit(*cmd), "failed")
+        self.write("data/a.txt", "good")
+        with mock.patch.dict(os.environ, {"ICHNOS_REF": "main"}):
+            self.assertEqual(self.run_unit(*cmd), "ran")
+            self.assertEqual(self.run_unit(*cmd), "skipped")
+        self.write("data/a.txt", "bad")
+        self.write("data/a.txt", "good")
+        with mock.patch.dict(os.environ, {"ICHNOS_REF": "broken-pull-request"}):
+            self.assertEqual(self.run_unit(*cmd), "skipped")  # what passed on main holds here too
+
+
 class TestWholeTree(Case):
     def ichnos(self, *args):
         env = dict(os.environ, PYTHONPATH=SRC)

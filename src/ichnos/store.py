@@ -6,6 +6,9 @@ matches the files at hand, so a stale or foreign record can cause a re-run but n
 Records have a status. "pass" allows a skip. The others only ever prevent one:
 "fail" is a failed run, "probation" a pass that came right after a failure, and "flaky" marks a
 unit that gave two different results on the same files.
+
+A record also says on which branch it was made. Only probation looks at it: a pull request that
+breaks a test must not make that test pass twice everywhere else before it is skipped again.
 """
 
 from __future__ import annotations
@@ -58,8 +61,12 @@ class Store:
     secret, such as a pull request from a fork, can then neither forge a pass nor reuse one.
     """
 
-    def __init__(self, path: Path, signing_key: str | None = None):
+    def __init__(self, path: Path, signing_key: str | None = None, ref: str | None = None):
         self.path = Path(path)
+        env = os.environ
+        # GITHUB_HEAD_REF is the branch of a pull request, GITHUB_REF_NAME the branch pushed to.
+        self.ref = ref if ref is not None else (env.get("ICHNOS_REF") or env.get("GITHUB_HEAD_REF")
+                                                or env.get("GITHUB_REF_NAME") or "")
         self.signing_key = signing_key if signing_key is not None else os.environ.get("ICHNOS_SIGNING_KEY") or None
 
     def _trusted(self, unit: Unit, record: dict) -> bool:
@@ -103,9 +110,9 @@ class Store:
         return False
 
     def last_status(self, unit: Unit) -> str | None:
-        """The status of the newest run on record, markers aside."""
+        """The status of the newest run on record made on this branch, markers aside."""
         for record in self.trusted(unit):
-            if _status(record) != "flaky":
+            if _status(record) != "flaky" and str(record.get("ref", "")) == self.ref:
                 return _status(record)
         return None
 
@@ -142,6 +149,8 @@ class Store:
                   "footprint": body}
         if status != "pass":
             record["status"] = status
+        if self.ref:
+            record["ref"] = self.ref
         if self.signing_key:
             record["signature"] = _signature(self.signing_key, unit.key(), body, status)
         target = folder / f"{digest}.json"
