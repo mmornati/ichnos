@@ -24,45 +24,47 @@ from typing import Iterable, Iterator
 
 from .strace import Call
 
-EVENTS = "/sys/kernel/tracing/events/syscalls"
 LOST = re.compile(r"[Ll]ost \d+ event")  # bpftrace saying that the trace has holes
 OLD_STRLEN = 200  # the most bpftrace can carry before 0.21, where it has to be asked for
 AT_FDCWD = -100
-
-# tracepoint: (name the footprint rules know, path argument, first number, second number)
-CALLS = {
-    "open": ("open", "filename", "flags", None),
-    "openat": ("openat", "filename", "dfd", "flags"),
-    "openat2": ("openat2", "filename", "dfd", None),
-    "stat": ("stat", "filename", None, None),
-    "lstat": ("lstat", "filename", None, None),
-    "newstat": ("stat", "filename", None, None),
-    "newlstat": ("lstat", "filename", None, None),
-    "newfstatat": ("newfstatat", "filename", "dfd", "flag"),
-    "statx": ("statx", "filename", "dfd", "flags"),
-    "access": ("access", "filename", None, None),
-    "faccessat": ("faccessat", "filename", "dfd", None),
-    "faccessat2": ("faccessat2", "filename", "dfd", None),
-    "readlink": ("readlink", "path", None, None),
-    "readlinkat": ("readlinkat", "pathname", "dfd", None),
-    "execveat": ("execveat", "filename", "fd", None),
-    "chdir": ("chdir", "filename", None, None),
-    "fchdir": ("fchdir", None, "fd", None),
-    "getdents": ("getdents", None, "fd", None),
-    "getdents64": ("getdents64", None, "fd", None),
-    "sendfile64": ("sendfile", None, "out_fd", "in_fd"),
-    "copy_file_range": ("copy_file_range", None, "fd_in", "fd_out"),
-    "close": ("close", None, "fd", None),
-    "close_range": ("close_range", None, "fd", "max_fd"),
-    "dup": ("dup", None, "fildes", None),
-    "dup2": ("dup2", None, "oldfd", "newfd"),
-    "dup3": ("dup2", None, "oldfd", "newfd"),
-    "fcntl": ("fcntl", None, "fd", "cmd"),
-}
-AT_NAMES = {"openat", "openat2", "newfstatat", "statx", "faccessat", "faccessat2", "readlinkat", "execveat"}
-F_DUPFD, F_SETFD, F_DUPFD_CLOEXEC = 0, 2, 1030
 AT_EMPTY_PATH = 0x1000
+F_DUPFD, F_SETFD, F_DUPFD_CLOEXEC = 0, 2, 1030
 CLOEXEC = getattr(os, "O_CLOEXEC", 0o2000000)
+
+# Syscall numbers, and where a syscall's number and arguments are when it returns.
+ARCH = {
+    "x86_64": {
+        "nr": "orig_ax", "args": ["di", "si", "dx", "r10"], "compat": "{r}->cs != 0x33",
+        "calls": {"open": 2, "close": 3, "stat": 4, "lstat": 6, "access": 21, "dup": 32, "dup2": 33, "sendfile": 40,
+                  "execve": 59, "fcntl": 72, "getdents": 78, "chdir": 80, "fchdir": 81, "readlink": 89,
+                  "chroot": 161, "getdents64": 217, "openat": 257, "newfstatat": 262, "readlinkat": 267,
+                  "faccessat": 269, "dup3": 292, "execveat": 322, "copy_file_range": 326, "statx": 332,
+                  "io_uring_setup": 425, "close_range": 436, "openat2": 437, "faccessat2": 439},
+    },
+    "aarch64": {
+        # The first argument's register holds the result by then: the kernel keeps a copy of it.
+        "nr": "syscallno", "args": ["orig_x0", "regs[1]", "regs[2]", "regs[3]"], "compat": "({r}->pstate & 0x10) != 0",
+        "calls": {"dup": 23, "dup3": 24, "fcntl": 25, "faccessat": 48, "chdir": 49, "fchdir": 50, "chroot": 51,
+                  "openat": 56, "close": 57, "getdents64": 61, "sendfile": 71, "readlinkat": 78, "newfstatat": 79,
+                  "execve": 221, "execveat": 281, "copy_file_range": 285, "statx": 291, "io_uring_setup": 425,
+                  "close_range": 436, "openat2": 437, "faccessat2": 439},
+    },
+}
+PATH_FIRST = ("open", "stat", "lstat", "access", "readlink", "chdir", "execve", "chroot")
+PATH_SECOND = ("openat", "openat2", "newfstatat", "statx", "faccessat", "faccessat2", "readlinkat", "execveat")
+NO_PATH = ("fchdir", "getdents", "getdents64", "sendfile", "copy_file_range", "close", "close_range", "dup",
+           "dup2", "dup3", "fcntl", "io_uring_setup")
+AT_NAMES = set(PATH_SECOND)
+# What cannot be followed: a unit that does one of these is not remembered.
+BLIND = {"io_uring_setup": "io_uring, whose file accesses are not syscalls",
+         "chroot": "chroot, after which paths mean something else",
+         "compat": "a 32-bit program, whose syscalls are numbered differently"}
+
+
+def arch() -> dict | None:
+    import platform
+
+    return ARCH.get(platform.machine())
 
 
 def version() -> tuple[int, int]:
@@ -74,79 +76,57 @@ def version() -> tuple[int, int]:
         return (0, 0)
 
 
-def tracepoints(events: str = EVENTS) -> set[str]:
-    """The syscall tracepoints of this kernel. Their folder is often readable by root only."""
-    try:
-        return set(os.listdir(events))
-    except OSError:
-        pass
-    how = _root()
-    if how is None:
-        return set()
-    try:
-        listed = subprocess.run([*how, "ls", events], capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.TimeoutExpired):
-        return set()
-    return set(listed.stdout.split()) if listed.returncode == 0 else set()
+def program(mark: str, machine: dict | None = None) -> str:
+    """The bpftrace script.
 
+    Everything is read when a syscall returns, from the raw tracepoint that covers all of them:
 
-def program(mark: str, events: str = EVENTS) -> str:
-    """The bpftrace script, for the syscalls this kernel has."""
-    known = tracepoints(events)
-    row = '"%llu\\t%d\\t%d\\t{name}\\t%d\\t%d\\t%d\\t%s\\t%s\\n", nsecs, pid, tid, {ret}, {a}, {b}, comm, {s}'
-    # A path is read when the call returns, not when it starts: the page that holds it may not be
-    # in memory yet when the call starts (a program that has just been started), and the read then
-    # gives nothing. Once the kernel has read the path itself, it is there.
+    - the per-syscall tracepoints fire on one processor only with bpftrace 0.25 on Linux 7.0;
+    - a path read when the call starts may not be in memory yet (a program that has just been
+      started), and the read then gives nothing. Once the kernel has read it, it is there.
+    """
+    machine = machine or arch()
+    regs = "((struct pt_regs *)arg0)"
+    nr = f"{regs}->{machine['nr']}"
+    arg = [f"{regs}->{name}" for name in machine["args"]]
+    calls = machine["calls"]
+    row = '"%llu\\t%d\\t%d\\t{name}\\t%d\\t%d\\t%d\\t%d\\t%d\\t%s\\t%s\\n", nsecs, pid, tid, {numbers}, comm, {text}'
+    plain = "0, 0, 0, 0, 0"
+    numbers = f"(int64)arg1, (int32){arg[0]}, (int32){arg[1]}, (int32){arg[2]}, (int32){arg[3]}"
+
     def asked(what: str, body: str) -> str:
         text = f"{mark}/{what}"
-        return ("tracepoint:syscalls:sys_exit_chdir /@c[tid] != 0 && strncmp(str(@c[tid]), \"%s\", %d) == 0/ { %s }"
-                % (text, len(text), body))
+        return ("rawtracepoint:sys_exit /%s == %d && strncmp(str(uptr(%s)), \"%s\", %d) == 0/ { %s }"
+                % (nr, calls["chdir"], arg[0], text, len(text), body))
+
+    def group(names: tuple[str, ...], text: str) -> str:
+        wanted = " || ".join(f"{nr} == {calls[name]}" for name in names if name in calls)
+        return ("rawtracepoint:sys_exit /@p[tid] && (%s)/ { printf(%s); }"
+                % (wanted, row.format(name="%d", numbers=f"{nr}, {numbers}", text=text)))
 
     # Before bpftrace 0.21 probes are attached in the reverse order of the script. The same probe
     # is therefore written first and last: once both answer, all the others do.
-    ready = asked("ready", 'printf("READY-%s %%s\\n", str(@c[tid]));')
+    ready = asked("ready", 'printf("READY-%s %%s\\n", str(uptr(' + arg[0] + ')));')
     out = [
-        # Neither answers before this one is attached, so it may come before the first of the two.
-        "tracepoint:syscalls:sys_enter_chdir { @c[tid] = args->filename; }",
         ready % "A",
         # A unit asks to be watched, and the session is told to end, through paths no one else uses.
         asked("exit", "exit();"),
-        asked("unit/", "@p[tid] = 1; printf(" + row.format(name="mark", ret="0", a="0", b="0", s="str(@c[tid])") + ");"),
-        "tracepoint:sched:sched_process_fork /@p[args->parent_pid]/ { @p[args->child_pid] = 1;",
-        '  printf("%llu\\t%d\\t%d\\tfork\\t%d\\t0\\t0\\t-\\t\\n", nsecs, pid, tid, args->child_pid); }',
-        "tracepoint:sched:sched_process_exit { delete(@c[tid]); }",
-        "tracepoint:sched:sched_process_exit /@p[tid]/ { delete(@p[tid]); delete(@s[tid]); delete(@e[tid]); "
-        "delete(@n[tid]); delete(@a[tid]); delete(@b[tid]); }",
-        # A program that could not be started is named by the call that failed. One that started
-        # has replaced the memory its name was in: the kernel's own record of it is used instead.
-        "tracepoint:syscalls:sys_enter_execve /@p[tid]/ { @e[tid] = args->filename; }",
-        "tracepoint:sched:sched_process_exec /@p[tid]/ { printf("
-        + row.format(name="exec", ret="0", a="0", b="0", s="str(args->filename)") + "); delete(@e[tid]); }",
-        "tracepoint:syscalls:sys_exit_execve /@p[tid] && args->ret == 0/ { printf("
-        + row.format(name="execve", ret="args->ret", a="0", b="0", s='""') + "); }",
-        "tracepoint:syscalls:sys_exit_execve /@e[tid] != 0 && args->ret != 0/ { printf("
-        + row.format(name="execve", ret="args->ret", a="0", b="0", s="str(@e[tid])") + "); delete(@e[tid]); }",
+        asked("unit/", "@p[tid] = 1; printf(" + row.format(name="mark", numbers=plain, text=f"str(uptr({arg[0]}))") + ");"),
+        "rawtracepoint:sched_process_fork /@p[tid]/ { @p[((struct task_struct *)arg1)->pid] = 1; printf("
+        + row.format(name="fork", numbers="((struct task_struct *)arg1)->pid, 0, 0, 0, 0", text='""') + "); }",
+        "rawtracepoint:sched_process_exit /@p[tid]/ { delete(@p[tid]); }",
+        # A program that started has replaced the memory its name was in: the kernel's own record
+        # of it is used. One that could not be started is named by the call that failed.
+        "rawtracepoint:sched_process_exec /@p[tid]/ { printf("
+        + row.format(name="exec", numbers=plain, text="str(((struct linux_binprm *)arg2)->filename)") + "); }",
+        group(PATH_FIRST, f"str(uptr({arg[0]}))"),
+        group(PATH_SECOND, f"str(uptr({arg[1]}))"),
+        group(NO_PATH, '""'),
+        "rawtracepoint:sys_exit /@p[tid] && %s/ { printf(%s); }"
+        % (machine["compat"].format(r=regs), row.format(name="compat", numbers=plain, text='""')),
+        ready % "B",
+        "END { clear(@p); }",
     ]
-    for trace, (name, path, a, b) in CALLS.items():
-        if f"sys_enter_{trace}" not in known:
-            continue
-        na, nb = (f"args->{a}" if a else "0"), (f"args->{b}" if b else "0")
-        if trace == "fcntl":
-            nb = "args->cmd * 2 + (args->arg & 1)"  # the command, and the close-on-exec bit it may set
-        if path:
-            out.append(f"tracepoint:syscalls:sys_enter_{trace} /@p[tid]/ "
-                       f"{{ @s[tid] = args->{path}; @a[tid] = {na}; @b[tid] = {nb}; }}")
-            out.append(f"tracepoint:syscalls:sys_exit_{trace} /@s[tid]/ {{ printf("
-                       + row.format(name=name, ret="args->ret", a="@a[tid]", b="@b[tid]", s="str(@s[tid])")
-                       + "); delete(@s[tid]); delete(@a[tid]); delete(@b[tid]); }")
-        else:
-            out.append(f"tracepoint:syscalls:sys_enter_{trace} /@p[tid]/ "
-                       f"{{ @n[tid] = 1; @a[tid] = {na}; @b[tid] = {nb}; }}")
-            out.append(f"tracepoint:syscalls:sys_exit_{trace} /@n[tid]/ {{ printf("
-                       + row.format(name=name, ret="args->ret", a="@a[tid]", b="@b[tid]", s='""')
-                       + "); delete(@n[tid]); delete(@a[tid]); delete(@b[tid]); }")
-    out.append(ready % "B")
-    out.append("END { clear(@p); clear(@c); clear(@s); clear(@e); clear(@n); clear(@a); clear(@b); }")
     return "\n".join(out) + "\n"
 
 
@@ -165,11 +145,13 @@ def _root() -> list[str] | None:
 
 def available() -> bool:
     """Whether a session can be attempted here. Only starting one tells for sure: see `works`."""
-    return bool(shutil.which("bpftrace")) and _root() is not None
+    return arch() is not None and bool(shutil.which("bpftrace")) and _root() is not None
 
 
 def works() -> tuple[bool, str]:
     """Starts a session for a moment. Returns whether it worked, and why not."""
+    if arch() is None:
+        return False, "this processor architecture is not known to Ichnos"
     if not shutil.which("bpftrace"):
         return False, "bpftrace is not installed"
     if _root() is None:
@@ -296,14 +278,43 @@ class Session:
 
 
 def _fields(line: str) -> tuple | None:
-    parts = line.rstrip("\n").split("\t", 8)
-    if len(parts) != 9:
+    """One line of the trace as (time, process, thread, name, result, a, b, program name, text)."""
+    parts = line.rstrip("\n").split("\t", 10)
+    if len(parts) != 11:
         return None
     try:
-        return (int(parts[0]), int(parts[1]), int(parts[2]), parts[3], int(parts[4]), int(parts[5]),
-                int(parts[6]), parts[7], parts[8])
+        ts, pid, tid, ret = int(parts[0]), int(parts[1]), int(parts[2]), int(parts[4])
+        a0, a1, a2, a3 = int(parts[5]), int(parts[6]), int(parts[7]), int(parts[8])
     except ValueError:
         return None
+    name, a, b = parts[3], 0, 0
+    if name.isdigit():
+        name = _names().get(int(name), "")
+        if name == "open":
+            a = a1
+        elif name in ("openat", "statx"):
+            a, b = a0, a2
+        elif name == "newfstatat":
+            a, b = a0, a3
+        elif name in AT_NAMES or name in ("fchdir", "getdents", "getdents64", "close", "dup"):
+            a = a0
+        elif name in ("sendfile", "close_range", "dup2", "dup3"):
+            a, b = a0, a1
+            name = "dup2" if name == "dup3" else name
+        elif name == "copy_file_range":
+            a, b = a0, a2
+        elif name == "fcntl":
+            a, b = a0, a1 * 2 + (a2 & 1)  # the command, and the close-on-exec bit it may set
+    return (ts, pid, tid, name, ret, a, b, parts[9], parts[10])
+
+
+_by_number: dict[int, str] = {}
+
+
+def _names() -> dict[int, str]:
+    if not _by_number:
+        _by_number.update({number: name for name, number in (arch() or {"calls": {}})["calls"].items()})
+    return _by_number
 
 
 def owners(trace: str, mark: str) -> dict[int, int] | None:
@@ -359,8 +370,8 @@ def _route(part: tuple[int, int, int]) -> int:
             line = f.readline()
             if not line:
                 break
-            cut = line.split(b"\t")
-            if len(cut) == 9 and cut[0].isdigit() and cut[1].isdigit() and cut[2].isdigit():
+            cut = line.split(b"\t", 11)
+            if len(cut) == 11 and cut[0].isdigit() and cut[1].isdigit() and cut[2].isdigit():
                 unit = owner.get(int(cut[2]))
                 if unit is not None:
                     buckets.setdefault(unit, []).append(line)
@@ -450,7 +461,6 @@ def calls(events: list[tuple], cwd: str, strlen: int = OLD_STRLEN) -> Iterator[C
     fds: dict[int, dict[int, str]] = {}  # process -> descriptor -> path
     cwds: dict[int, str] = {}
     closing: dict[int, set[int]] = {}  # process -> descriptors that an execve closes
-    trying: dict[int, str] = {}  # thread -> the program it is about to become
     for _ts, pid, tid, name, ret, a, b, comm, text in events:
         table = fds.setdefault(pid, {})
         here = cwds.setdefault(pid, cwd)
@@ -460,11 +470,21 @@ def calls(events: list[tuple], cwd: str, strlen: int = OLD_STRLEN) -> Iterator[C
 
         if name == "mark":
             continue
-        if name == "exec":
-            trying[tid] = text
+        if name in BLIND:
+            yield BLIND[name]
             continue
         if name == "execve" and ret == 0:
-            text = trying.pop(tid, "")
+            continue  # told by the kernel's own record, "exec", which comes just before
+        if name == "exec":
+            if not text or len(text.encode("utf-8", "surrogateescape")) >= strlen - 1:
+                yield "a program whose path could not be read whole"
+                continue
+            # The new program keeps the descriptors that were not marked close-on-exec.
+            for number in [n for n in table if n in closing.get(pid, ())]:
+                del table[number]
+            closing.pop(pid, None)
+            yield Call(tid, comm, "execve", [_quote(posixpath.normpath(posixpath.join(here, text)))], "0")
+            continue
         if name == "fork":
             if ret not in fds:  # a thread shares its process's table, a new process gets a copy
                 fds[ret] = dict(table)
@@ -538,11 +558,6 @@ def calls(events: list[tuple], cwd: str, strlen: int = OLD_STRLEN) -> Iterator[C
                 cwds[pid] = path
             continue
         if name == "execve":
-            if ret == 0:
-                # The new program keeps the descriptors that were not marked close-on-exec.
-                for number in [n for n in table if n in closing.get(pid, ())]:
-                    del table[number]
-                closing.pop(pid, None)
             yield Call(tid, comm, name, [_quote(path)], _result(ret))
             continue
         result = _result(ret)

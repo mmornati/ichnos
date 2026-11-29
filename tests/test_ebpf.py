@@ -13,8 +13,9 @@ def event(ts, pid, tid, name, ret=0, a=0, b=0, comm="python3", text=""):
     return (ts, pid, tid, name, ret, a, b, comm, text)
 
 
-def line(*args, **kwargs):
-    return "\t".join(str(x) for x in event(*args, **kwargs)) + "\n"
+def line(ts, pid, tid, name, ret=0, text=""):
+    """A line as bpftrace writes it: the name is a word for what Ichnos adds, a number for a syscall."""
+    return "\t".join(str(x) for x in (ts, pid, tid, name, ret, 0, 0, 0, 0, "python3", text)) + "\n"
 
 
 class TestCalls(unittest.TestCase):
@@ -53,9 +54,16 @@ class TestCalls(unittest.TestCase):
                           event(2, 10, 10, "openat", 5, 4, RDONLY, text="a.txt")])
         self.assertEqual(string(got[1].args[1]), "/r/data/a.txt")
 
-    def test_the_program_of_an_execve_is_the_one_announced_before_it(self):
-        got = self.calls([event(1, 10, 10, "exec", text="/r/tool.sh"), event(2, 10, 10, "execve", 0)])
-        self.assertEqual((got[0].name, string(got[0].args[0]), got[0].ok), ("execve", "/r/tool.sh", True))
+    def test_a_started_program_is_named_by_the_kernel_and_a_failed_one_by_the_call(self):
+        got = self.calls([event(1, 10, 10, "execve", -2, text="/r/missing.sh"),
+                          event(2, 10, 10, "exec", text="tool.sh"), event(3, 10, 10, "execve", 0)])
+        self.assertEqual([(c.name, string(c.args[0]), c.ok) for c in got],
+                         [("execve", "/r/missing.sh", False), ("execve", "/r/tool.sh", True)])
+
+    def test_what_cannot_be_followed_is_a_doubt(self):
+        for name in ebpf.BLIND:
+            (got,) = self.calls([event(1, 10, 10, name)])
+            self.assertIsInstance(got, str)
 
     def test_doubt_is_reported_not_guessed(self):
         def doubt(*events):
@@ -64,7 +72,7 @@ class TestCalls(unittest.TestCase):
         long = "/r/" + "x" * 300
         doubt(event(1, 10, 10, "newfstatat", 0, ebpf.AT_FDCWD, 0, text=long[:ebpf.OLD_STRLEN - 1]))  # cut short
         doubt(event(1, 10, 10, "openat", 5, 9, RDONLY, text="a.txt"))  # relative to an unknown folder
-        doubt(event(1, 10, 10, "execve", 0))  # no program announced
+        doubt(event(1, 10, 10, "exec", text=""))  # a program whose name could not be read
         doubt(event(1, 10, 10, "getdents64", 96, 9))  # an unknown folder is listed
 
     def test_an_execve_closes_only_what_was_marked_for_it(self):
@@ -73,11 +81,12 @@ class TestCalls(unittest.TestCase):
                           event(2, 10, 10, "openat", 5, ebpf.AT_FDCWD, RDONLY | DIRECTORY | cloexec, text="/r/gone"),
                           event(3, 10, 10, "openat", 6, ebpf.AT_FDCWD, RDONLY | DIRECTORY | cloexec, text="/r/spared"),
                           event(4, 10, 10, "fcntl", 0, 6, ebpf.F_SETFD * 2 + 0),  # clears the mark
-                          event(5, 10, 10, "exec", text="/bin/tool"), event(6, 10, 10, "execve", 0),
+                          event(5, 10, 10, "exec", text="/bin/tool"),
                           event(7, 10, 10, "getdents64", 96, 4), event(8, 10, 10, "getdents64", 96, 6),
                           event(9, 10, 10, "getdents64", 96, 5)])
         self.assertEqual([fd_path(c.args[0]) for c in got[4:6]], ["/r/kept", "/r/spared"])
         self.assertIsInstance(got[6], str)
+        self.assertEqual(got[3].name, "execve")
 
     def test_a_stat_of_an_open_descriptor_says_nothing_new(self):
         self.assertEqual(self.calls([event(1, 10, 10, "newfstatat", 0, 3, ebpf.AT_EMPTY_PATH, text="")]), [])
@@ -108,20 +117,25 @@ class TestOwners(unittest.TestCase):
 
 
 class TestProgram(unittest.TestCase):
-    def test_only_the_syscalls_this_kernel_has_are_probed(self):
-        with tempfile.TemporaryDirectory() as events:
-            for name in ("openat", "newfstatat"):
-                os.makedirs(os.path.join(events, f"sys_enter_{name}"))
-            text = ebpf.program(MARK, events)
-        self.assertIn("sys_enter_openat ", text)
-        self.assertNotIn("sys_enter_open ", text)
-        self.assertIn(MARK + "/exit", text)
-        lines = text.splitlines()
-        self.assertIn("READY-A", lines[1])  # the same probe first and last: see `program`
-        self.assertIn("READY-B", lines[-2])
-        # No path is read from the program's memory when a call starts: see `program`.
-        early = [l for l in lines if "str(args->" in l and "sched_process_exec" not in l]
-        self.assertEqual(early, [])
+    def test_every_path_is_read_when_the_call_returns(self):
+        for machine in ebpf.ARCH.values():
+            text = ebpf.program(MARK, machine)
+            lines = text.splitlines()
+            self.assertIn("READY-A", lines[0])  # the same probe first and last: see `program`
+            self.assertIn("READY-B", lines[-2])
+            self.assertIn(MARK + "/exit", text)
+            self.assertNotIn("sys_enter", text)
+            self.assertNotIn("tracepoint:syscalls", text)
+
+    def test_a_line_is_named_after_its_syscall_and_keeps_the_arguments_that_matter(self):
+        calls = (ebpf.arch() or ebpf.ARCH["x86_64"])["calls"]
+        ebpf._by_number.clear()
+        ebpf._by_number.update({number: name for name, number in calls.items()})
+        row = "\t".join(str(x) for x in (5, 10, 11, calls["newfstatat"], -2, -100, 0, 0, 4096, "sh", "a b")) + "\n"
+        self.assertEqual(ebpf._fields(row), (5, 10, 11, "newfstatat", -2, -100, 4096, "sh", "a b"))
+        row = "\t".join(str(x) for x in (5, 10, 11, calls["fcntl"], 0, 7, ebpf.F_SETFD, 1, 0, "sh", "")) + "\n"
+        self.assertEqual(ebpf._fields(row)[3:7], ("fcntl", 0, 7, ebpf.F_SETFD * 2 + 1))
+        self.assertIsNone(ebpf._fields("not an event\n"))
 
 
 class TestDistrust(unittest.TestCase):
@@ -129,7 +143,7 @@ class TestDistrust(unittest.TestCase):
         from ichnos.snapshot import Snapshot
         with tempfile.NamedTemporaryFile("w", suffix=".trace") as f:
             f.writelines([line(1, 10, 10, "mark", text=MARK + "/unit/0"),
-                          line(2, 10, 10, "newfstatat", 0, ebpf.AT_FDCWD, 0, text="/r/a"),
+                          line(2, 10, 10, "mark", text=MARK + "/unit/0"),
                           "b.txt\n"])  # the second half of a path with a line break in it
             f.flush()
             self.assertIsInstance(ebpf.footprints(f.name, MARK, {0: "/r"}, "/r", Snapshot({"a": "1"}), jobs=1)[0], str)

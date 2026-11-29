@@ -34,20 +34,9 @@ jobs:
       # Must say that eBPF is usable: the next step would otherwise quietly fall back to strace.
       - name: eBPF works on this runner
         run: PYTHONPATH=src python3 -m ichnos doctor | tee /dev/stderr | grep -q "eBPF usable.*yes"
-      - name: Debug
-        timeout-minutes: 6
-        run: |
-          try() { label=$1; prog=$2
-            sudo timeout -s INT 6 bpftrace -e "$prog" > /tmp/mini.log 2>&1 &
-            sleep 3
-            for c in 0 1 2 3; do taskset -c $c sh -c "cd /.zz/x 2>/dev/null; exec cat /etc/hostname" >/dev/null; done
-            sleep 4; echo "$label: cpus = $(grep -o 'cpu[0-9]' /tmp/mini.log | sort -u | tr '\n' ' ') | $(grep -m1 'seen' /tmp/mini.log | cut -c1-110) | $(grep -m1 -o 'ERROR.*' /tmp/mini.log | cut -c1-120)"; }
-          try "argN exit chdir"  'rawtracepoint:sys_exit /((struct pt_regs *)arg0)->orig_ax == 80/ { printf("seen cpu%d ret=%d [%s]\n", cpu, (int64)arg1, str(((struct pt_regs *)arg0)->di)); }'
-          try "args exit chdir"  'rawtracepoint:sys_exit /args->regs->orig_ax == 80/ { printf("seen cpu%d ret=%d [%s]\n", cpu, args->ret, str(args->regs->di)); }'
-          try "argN openat"      'rawtracepoint:sys_exit /((struct pt_regs *)arg0)->orig_ax == 257 && comm == "cat"/ { $r = (struct pt_regs *)arg0; printf("seen cpu%d ret=%d dfd=%d flags=%d [%s]\n", cpu, (int64)arg1, (int32)$r->di, (int32)$r->dx, str($r->si)); }'
-          try "argN fork"        'rawtracepoint:sched_process_fork /comm == "sh"/ { printf("seen cpu%d fork %d -> %d\n", cpu, ((struct task_struct *)arg0)->pid, ((struct task_struct *)arg1)->pid); }'
-          try "argN exec"        'rawtracepoint:sched_process_exec { printf("seen cpu%d exec [%s]\n", cpu, str(((struct linux_binprm *)arg2)->filename)); }'
-          try "argN exit task"   'rawtracepoint:sched_process_exit /comm == "cat"/ { printf("seen cpu%d exit %d\n", cpu, tid); }'
+      # Says which processors were seen: per-syscall tracepoints only report one of them here.
+      - name: eBPF sees every processor
+        run: PYTHONPATH=src python3 validation/ebpf_probe.py
       - name: Tests, traced with eBPF
         timeout-minutes: 6
         run: ICHNOS_TRACER=ebpf PYTHONPATH=src python3 -m unittest discover -s tests -v -f
