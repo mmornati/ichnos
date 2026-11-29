@@ -48,7 +48,8 @@ class TestPlan(Case):
     def setUp(self):
         super().setUp()
         self.write("units.json", json.dumps([
-            {"id": "a", "cmd": [sys.executable, "-c", "open('data/a.txt').read()"], "job": "tests"},
+            # -I -S: on some systems Python otherwise lists the current folder when it starts.
+            {"id": "a", "cmd": [sys.executable, "-I", "-S", "-c", "open('data/a.txt').read()"], "job": "tests"},
             {"id": "b", "cmd": "cat data/b.txt > /dev/null", "job": "tests"},
             {"id": "docs", "cmd": "cat other/c.txt > /dev/null"},
         ]))
