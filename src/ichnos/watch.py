@@ -136,7 +136,7 @@ def start(root: Path, name: str, timeout: float = 30.0) -> tuple[bool, str]:
     if not os.path.exists("/sys/kernel/tracing/available_filter_functions"):
         # In some containers the list of functions that can be watched is not mounted: bpftrace needs it.
         subprocess.run([*sudo, "mount", "-t", "tracefs", "nodev", "/sys/kernel/tracing"], capture_output=True)
-    why = "bpftrace did not start"
+    why, began = "bpftrace did not start", time.time()
     for style in ("fentry", "kprobe"):
         script, out, err = folder / f"{style}.bt", folder / f"{style}.out", folder / f"{style}.err"
         script.write_text(program(style))
@@ -161,7 +161,7 @@ def start(root: Path, name: str, timeout: float = 30.0) -> tuple[bool, str]:
             os.stat(canary)
             state.update(style=style, canary=seen, started=time.time(), token=token)
             (folder / "state.json").write_text(json.dumps(state))
-            return True, style
+            return True, f"{style}, ready in {time.time() - began:.1f}s"
         why = " ".join(err.read_text(errors="replace").split())[-300:] or why
         _signal(sudo, "KILL", script)
     shutil.rmtree(folder, ignore_errors=True)

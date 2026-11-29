@@ -79,11 +79,58 @@ has the same git tree, and the named jobs must have succeeded, not been skipped,
 run of the same workflow on that commit. It needs no write access and trusts nothing a pull
 request could write.
 
+### Deciding before a job starts
+
+`ichnos run` skips a command, but by then the runner has started, the code is checked out and the
+tools are installed. `ichnos plan` moves the decision to a job of its own. It reads a file of
+units, each a name and a command, and for each unit looks for a passing record whose footprint
+still holds. Nothing is run. Its answer, job by job, is what the other jobs test in their `if`.
+
+The same file is read by `ichnos run --units FILE --id NAME` in the job that runs the unit, so
+the two cannot disagree about what the unit is.
+
+GitHub counts a skipped job as passed, whoever skipped it. `ichnos verdict` is for the job that
+gathers the others: given GitHub's own `toJSON(needs)`, it fails unless each job passed, or was
+skipped and the plan, having itself passed, had said it could be.
+
+### A whole job, watched by inode
+
+A job made of several steps, of other people's actions or of containers cannot be wrapped in one
+command. `ichnos watch start` and `ichnos watch stop` follow it from the outside. Between the two,
+four eBPF probes on the kernel's own file hooks keep the inode numbers of what any process opened,
+checked access to or walked through, read the attributes of, or read as a link. At the end those
+numbers are matched with the files of the repository.
+
+| | A traced command | A watched job |
+|---|---|---|
+| Follows | the command and its children | every process of the machine |
+| Tells a file by | its path, resolved call by call | its inode |
+| A container that mounts the repository elsewhere | not seen with `strace`, seen with eBPF if the path can be resolved | seen: same inode |
+| io_uring | not remembered | seen: the hooks are below it |
+| A path looked for and absent | recorded, path by path | covered by the folder: see below |
+| What the kernel sends | every call, as text | nothing until the end: four tables |
+
+The inode approach cannot name a file that does not exist. Instead, **a folder that was walked
+through is depended on for its list of entries**: looking for `conftest.py` in `tests/` walks
+through `tests/`, and creating that file changes the list. So does creating any other file there,
+which is a needless run, never a wrong skip. A link counts as followed once its folder was walked
+through, because not every kernel lets following be watched.
+
+A watched job is not remembered when:
+
+- it changed a file git can see, or replaced one (the read happened on an inode that is gone);
+- a table of the kernel filled up (a million inodes each);
+- the watcher was no longer running at the end, or did not see a file made and read at that very
+  moment;
+- two files touched on purpose at the start do not come back, which would mean that this kernel
+  and this filesystem do not give the inode numbers `stat` gives.
+
 ### Known gaps
 
 | Not tracked | What to do |
 |---|---|
-| Tool versions, runner image, environment variables | Pass them with `--key` |
+| Tool versions, runner image, environment variables | Pass them with `--key`. In GitHub Actions the workflow file is always part of the footprint |
+| Dependencies installed in an earlier step | Install them inside the unit, so the file that lists them is read |
 | The network, the clock, randomness | Keep a periodic full run with `--no-skip` |
 | Tests with a time limit: tracing slows them (1.2× to 3×) and one may time out | Raise the limit when `ICHNOS=1` is set, or use `--whole-tree` |
 | Files git ignores (local config, `node_modules`) | Declare a lockfile with `--input` |
@@ -103,7 +150,9 @@ skipped from then on. On `ai-running-coach` this caused the only wrong skip of
 - **Two results on the same files mean flaky.** A pass where a failure still holds, or a failure
   where a pass still holds, marks the unit. A marked unit always runs for 14 days.
 - **A pass right after a failure is on probation.** It has to pass once more before it can be
-  skipped, so a real fix costs one extra run.
+  skipped, so a real fix costs one extra run. Probation stays on the branch where the failure
+  happened: a pull request that breaks a test does not make it pass twice on `main` and on every
+  other pull request. A flaky mark is shared by all.
 
 The second rule needs a run that Ichnos would have skipped, so keep a periodic full run with
 `--no-skip`: it is what catches a flaky test that was remembered. What is left uncovered is a test
@@ -142,8 +191,17 @@ Whoever can write the memory can make CI skip a test, so writing it is as sensit
 - The code under test runs with the rights of Ichnos itself. It can hide from either tracer, or
   write records directly. That is no more than editing the tests: Ichnos guards against stale
   results, not against the author of the change.
-- Still to do: protect `refs/ichnos/*` with a repository ruleset, and stop a same-repository pull
-  request that edits the workflow from reading the secret.
+- **Jobs that run your code need read access only.** With `publish: artifact` a job leaves its
+  records in an artifact of the run, and a job with `collect: true`, which runs nothing else,
+  publishes them. That job only takes records that are about the files it has checked out itself,
+  refuses a pass that depends on no file, and signs what it takes. It still cannot know that the
+  job which ran the command reported everything it read: nothing short of running it again can.
+- **Who can open a pull request from a branch of the repository can already push to it**, the
+  shared ref included. GitHub's rulesets protect branches and tags, not other refs. What can be
+  protected is the signing key: keep it in an environment that only `main` may use. Pull
+  requests then remember for themselves and for each other, unsigned, and `main` believes only
+  what `main` signed. A pull request can be fooled by another one; `main` cannot.
+- A job without the key cannot check signatures either: it believes every record.
 
 ## Commands
 
@@ -151,13 +209,19 @@ Whoever can write the memory can make CI skip a test, so writing it is as sensit
 |---|---|
 | `ichnos run --id NAME -- cmd` | Run one command unless its last passing run still holds |
 | `ichnos batch units.json` | The same for many units in parallel, with a JSON report |
+| `ichnos plan units.json` | Say which units, and which CI jobs, have nothing to do |
+| `ichnos run --units units.json --id NAME` | Run one unit of that file |
+| `ichnos watch start` / `stop --id JOB` | Remember what a whole job touched, by inode |
+| `ichnos verdict` | In a gathering job: fail unless each job passed or was skipped as planned |
 | `ichnos explain --id NAME -- cmd` | Say whether it would be skipped, and what changed |
 | `ichnos estimate --commits N` | Replay git history to predict the saving |
+| `ichnos estimate --pulls pulls.json --units units.json` | The same push by push for pull requests, job by job |
 | `ichnos memo pull` / `push` | Share the memory through the git remote |
+| `ichnos memo fresh DIR` / `take DIR` | Hand records from a job that cannot write to one that can |
 | `ichnos doctor` | Check that tracing works on this machine |
 
 ## Not built yet
 
-- Test-runner adapters that split a suite into units (`unittest` classes, `pytest` files).
 - Running the affected tests first when nothing can be skipped.
+- A plan that hands a job the list of its units that changed, as a matrix.
 - Anything for macOS.

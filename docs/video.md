@@ -1,6 +1,6 @@
 # Ichnos, explained
 
-The problem, the rule, what a footprint is, the three ways to use it, what was measured and what
+The problem, the rule, what a footprint is, the ways to use it, what is new on pull requests, what was measured and what
 is still experimental. English, with subtitles.
 
 <div class="video-frame">

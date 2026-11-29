@@ -66,6 +66,7 @@ not_in_nav: |
 nav:
   - Home: index.md
   - Getting started: getting-started.md
+  - Skipping jobs on pull requests: pull-requests.md
   - Ichnos, explained (video): video.md
   - How it works: design.md
   - What was measured: findings.md

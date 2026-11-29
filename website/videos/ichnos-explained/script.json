@@ -53,6 +53,18 @@
    ]
   },
   {
+   "id": "pulls",
+   "min": 9,
+   "chapter": {
+    "en": "On pull requests"
+   },
+   "en": [
+    "New in this version: on a pull request, a first job decides before the others start.",
+    "Edit a page of documentation, and the tests are never started.",
+    "And a job made of many steps, or of containers, is watched as a whole, by the kernel itself."
+   ]
+  },
+  {
    "id": "proof",
    "min": 9,
    "chapter": {
