@@ -8,7 +8,7 @@ and a second run on unchanged files is skipped through the shared memory.
 
 | Check | Result |
 |---|---|
-| Unit and end-to-end tests | 50 pass on Linux, and on a GitHub-hosted runner |
+| Unit and end-to-end tests | 67 pass on Linux under each tracer, and on a GitHub-hosted runner |
 | `ai-running-coach`, 1,119 `unittest` classes | 1,111 remembered, 8 fail in the container |
 | `home-assistant-csnet-home`, 35 `pytest` files | 33 remembered, 2 fail in the container; second run skips all 33 |
 | Tracing overhead, `ai-running-coach` | 1.6× elapsed (201 s to 327 s on 8 CPUs), 1.3× CPU time |
@@ -82,9 +82,42 @@ other work was running on the machine.
 | Ichnos reading the traces afterwards | 14.6 | +0.25× |
 
 `strace` itself is four fifths of the cost. A class makes about 24,000 traced calls, and in the
-trace examined 71% of them are `newfstatat`: Python probing for modules. A quarter of all lines
-are a `stat` of an already open file, which tells Ichnos nothing, but `strace` cannot filter on
-arguments. Getting well under 2× needs another tracer (eBPF, or a preloaded library), not tuning.
+trace examined 71% of them are `newfstatat`: Python probing for modules.
+
+### The eBPF tracer
+
+The whole suite of `ai-running-coach` (1,140 classes, 8 at a time), each tracer twice:
+
+| | Result |
+|---|---|
+| Remembered by `strace` / by eBPF | 1,132 / 1,132 (the other 8 fail) |
+| Classes eBPF would not vouch for | 0 |
+| Same footprint under both tracers | 1,131 of 1,132 |
+| Same footprint on two runs, eBPF | 1,132 of 1,132 |
+| Same footprint on two runs, `strace` | 1,132 of 1,132 |
+
+The one difference is eBPF being right. `TestMacReleaseSigning` writes its own
+`scripts/fetch-sparkle.sh` in a temporary folder and runs it by that relative name. The `strace`
+reader did not know the working directory of that new process and took it for the repository's
+file of the same name. A needless dependency there, but the same confusion could hide a real one:
+a known weakness of the `strace` reader, not fixed.
+
+Elapsed time, first round (the second was disturbed by other work on the machine):
+
+| | Seconds | Relative |
+|---|---|---|
+| Plain | 158 | 1× |
+| eBPF | 225 | 1.4× |
+| `strace` | 327 | 2.1× |
+
+With eBPF the commands themselves run at full speed: on 60 classes run one at a time, 55 s against
+51 to 56 s plain. The 67 s above are Ichnos reading 1.5 GB of trace once the tests are over, on
+all processors. That is where to look next: a quarter of the events are of no use and could be
+dropped in the kernel.
+
+On a GitHub-hosted runner (4 processors, Linux 7.0, `bpftrace` 0.25): a session starts in 0.8 s
+and stops in 0.3 s, all four processors are seen, and the 67 tests of Ichnos pass under eBPF.
+No real project has been traced there with eBPF yet.
 
 ## How much it saves
 
