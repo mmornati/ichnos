@@ -13,33 +13,49 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
+  # Ichnos on itself: says which jobs have nothing to do, before any of them starts.
+  plan:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
+    outputs:
+      skip: ${{ steps.ichnos.outputs.skip }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: ichnos
+        uses: ./
         with:
-          persist-credentials: false
-      - name: Install strace
-        run: command -v strace >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq strace; }
-      # Fails if a hosted runner cannot trace: the integration tests would otherwise be skipped.
-      - name: Tracing works on this runner
-        run: PYTHONPATH=src python3 -m ichnos doctor
-      - name: Tests, traced with strace
-        run: ICHNOS_TRACER=strace PYTHONPATH=src python3 -m unittest discover -s tests -v
-      - name: Install bpftrace
+          plan: .github/ichnos.json
+          signing-key: ${{ secrets.ICHNOS_SIGNING_KEY }}
+
+  # Skipped when neither tracer's tests read anything that has changed (.github/ichnos.json).
+  test:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.skip).test != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # publishes refs/ichnos/memo
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install strace and bpftrace
         run: |
-          command -v bpftrace >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq bpftrace; }
+          if ! command -v strace >/dev/null || ! command -v bpftrace >/dev/null; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq strace bpftrace
+          fi
           bpftrace --version
-      # Must say that eBPF is usable: the next step would otherwise quietly fall back to strace.
-      - name: eBPF works on this runner
+      # Must say that eBPF is usable: the tests would otherwise quietly fall back to strace.
+      - name: Both tracers work on this runner
         run: PYTHONPATH=src python3 -m ichnos doctor | tee /dev/stderr | grep -q "eBPF usable.*yes"
       # Says which processors were seen: per-syscall tracepoints only report one of them here.
       - name: eBPF sees every processor
         run: PYTHONPATH=src python3 validation/ebpf_probe.py
-      - name: Tests, traced with eBPF
-        timeout-minutes: 8
-        run: ICHNOS_TRACER=ebpf PYTHONPATH=src python3 -m unittest discover -s tests -v
+      - name: Tests under each tracer, themselves traced
+        uses: ./
+        with:
+          signing-key: ${{ secrets.ICHNOS_SIGNING_KEY }}
+          run: |
+            ichnos run --units .github/ichnos.json --id tests-strace
+            ichnos run --units .github/ichnos.json --id tests-ebpf
 
   # Ichnos on itself, through its own action: the second run on unchanged files is skipped.
   action:
@@ -65,3 +81,17 @@ jobs:
       - uses: ./
         with:
           remember: demo-job
+
+  # The one check to require: every job passed, or was skipped because the plan said so.
+  ci-ok:
+    if: always()
+    needs: [plan, test, action]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./
+        with:
+          needs: ${{ toJSON(needs) }}

@@ -1,4 +1,4 @@
-"""Command line: `ichnos run`, `ichnos batch`, `ichnos explain`, `ichnos doctor`."""
+"""Command line: `ichnos run`, `ichnos batch`, `ichnos plan`, `ichnos explain`, `ichnos doctor`."""
 
 from __future__ import annotations
 
@@ -52,6 +52,30 @@ def _setup(args) -> tuple[Path, Store]:
     return root, Store(store)
 
 
+def _units(path: str, keys: list[str], portable: bool) -> list[tuple[Unit, str]]:
+    """The units of a file, each with the CI job it belongs to (by default, a job of the same name).
+
+    A unit is {"id", "cmd"}, and optionally "keys", "inputs" and "job". A command given as one
+    string is a shell script.
+    """
+    specs = json.loads(Path(path).read_text() if path != "-" else sys.stdin.read())
+    out = []
+    for spec in specs:
+        cmd = spec["cmd"]
+        if isinstance(cmd, str):
+            cmd = ["bash", "-eo", "pipefail", "-c", cmd]
+        unit = Unit(spec["id"], cmd, spec.get("keys", []) + keys, spec.get("inputs", []), portable)
+        out.append((unit, str(spec.get("job", spec["id"]))))
+    return out
+
+
+def _output(**values: str) -> None:
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+            for name, value in values.items():
+                out.write(f"{name}={value}\n")
+
+
 def _say(outcome: Outcome) -> str:
     if outcome.status == "hit":
         return f"ichnos: skipped {outcome.id}: nothing it read has changed (saves {outcome.saved:.1f}s)"
@@ -65,12 +89,23 @@ def _say(outcome: Outcome) -> str:
 
 
 def cmd_run(args) -> int:
-    if not args.command:
+    if args.units:
+        if args.command or not args.id or args.input:
+            print("ichnos run: with --units, give --id and neither a command nor --input", file=sys.stderr)
+            return 2
+        found = [u for u, _ in _units(args.units, args.key, args.portable) if u.id == args.id]
+        if not found:
+            print(f"ichnos run: no unit named {args.id} in {args.units}", file=sys.stderr)
+            return 2
+        unit = found[0]
+        unit.keys = unit.keys + WHOLE * args.whole_tree
+    elif not args.command:
         print("ichnos run: no command given after --", file=sys.stderr)
         return 2
+    else:
+        unit = Unit(args.id or " ".join(args.command), args.command, args.key + WHOLE * args.whole_tree, args.input,
+                    args.portable)
     root, store = _setup(args)
-    unit = Unit(args.id or " ".join(args.command), args.command, args.key + WHOLE * args.whole_tree, args.input,
-                args.portable)
     if args.whole_tree:
         outcome = run_unit(unit, root, store, Snapshot.worktree(root), skip=not args.no_skip, whole_tree=True)
     else:
@@ -82,6 +117,81 @@ def cmd_run(args) -> int:
 
 def _job(args, name: str) -> Unit:
     return Unit(name, [], args.key + WHOLE, [], args.portable)
+
+
+def cmd_plan(args) -> int:
+    """Says, before anything is installed or run, which units and which jobs have nothing to do."""
+    root, store = _setup(args)
+    snapshot = Snapshot.worktree(root)
+    jobs: dict[str, bool] = {}
+    run: list[str] = []
+    rows, saved = [], 0.0
+    for unit, job in _units(args.units, args.key, args.portable):
+        record, why = (None, ["skipping is off"]) if args.no_skip else store.find(unit, snapshot)
+        hit = record is not None
+        jobs[job] = jobs.get(job, True) and hit
+        if hit:
+            saved += record.get("seconds", 0.0)
+            text = f"skip, nothing it read has changed (saves {record.get('seconds', 0.0):.0f}s)"
+        else:
+            run.append(unit.id)
+            text = "run: " + ("; ".join(why[:3]) if why else "no passing run is remembered")
+        rows.append((unit.id, job, text))
+        print(f"ichnos: {unit.id}: {text}", file=sys.stderr)
+    print(f"ichnos: {len(rows) - len(run)} of {len(rows)} units have nothing to do; jobs to skip: "
+          f"{', '.join(sorted(j for j, skip in jobs.items() if skip)) or 'none'}", file=sys.stderr)
+    _output(skip=json.dumps(jobs, sort_keys=True), run=json.dumps(run), all="true" if not run else "false",
+            saved=str(round(saved)))
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+            out.write("### Ichnos plan\n\n| Unit | Job | Decision |\n|---|---|---|\n")
+            out.writelines(f"| `{u}` | `{j}` | {t.replace('|', '/')} |\n" for u, j, t in rows)
+    if args.json:
+        print(json.dumps({"skip": jobs, "run": run}, indent=1, sort_keys=True))
+    return 0
+
+
+def verdict(needs: dict) -> tuple[bool, list[str]]:
+    """Whether every job a gathering job waits for passed, or was skipped for a reason Ichnos gave.
+
+    `needs` is GitHub's own `toJSON(needs)`. A skipped job is accepted when a job it comes after
+    said so: an output `skip` naming it (`ichnos plan`), or an output `seen` that is `true`.
+    """
+    allowed: dict[str, bool] = {}
+    seen = False
+    for job in needs.values():
+        outputs = job.get("outputs") or {}
+        if job.get("result") != "success":
+            continue  # what a failed job said counts for nothing
+        seen = seen or str(outputs.get("seen", "")).lower() == "true"
+        try:
+            said = json.loads(outputs.get("skip") or "{}")
+        except ValueError:
+            said = {}
+        if isinstance(said, dict):
+            allowed.update({name: value is True for name, value in said.items()})
+    lines, good = [], True
+    for name, job in sorted(needs.items()):
+        result = job.get("result")
+        if result == "success":
+            lines.append(f"{name}: passed")
+        elif result == "skipped" and (allowed.get(name) or seen):
+            lines.append(f"{name}: skipped, as planned")
+        else:
+            good = False
+            lines.append(f"{name}: {result}" + (", and nothing said it could be" if result == "skipped" else ""))
+    return good and bool(needs), lines
+
+
+def cmd_verdict(args) -> int:
+    try:
+        needs = json.loads(args.needs or os.environ.get("ICHNOS_NEEDS") or "")
+        good, lines = verdict(needs)
+    except (ValueError, AttributeError, TypeError):
+        good, lines = False, ["could not read the jobs this one waits for: pass toJSON(needs)"]
+    for line in lines:
+        print(f"ichnos: {line}", file=sys.stderr)
+    return 0 if good else 1
 
 
 def cmd_seen(args) -> int:
@@ -121,8 +231,7 @@ def cmd_remember(args) -> int:
 
 def cmd_batch(args) -> int:
     root, store = _setup(args)
-    specs = json.loads(Path(args.units).read_text() if args.units != "-" else sys.stdin.read())
-    units = [Unit(s["id"], s["cmd"], s.get("keys", []) + args.key, s.get("inputs", []), args.portable) for s in specs]
+    units = [unit for unit, _ in _units(args.units, args.key, args.portable)]
     snapshot = Snapshot.worktree(root)
     jobs = args.jobs or os.cpu_count() or 1
 
@@ -245,8 +354,22 @@ def main(argv: list[str] | None = None) -> int:
     _common(run); unit_args(run)
     run.add_argument("--whole-tree", action="store_true", help="do not trace: skip only when every file of "
                      "the repository is the same (for commands tracing cannot follow, such as a docker build)")
+    run.add_argument("--units", help="take the unit named by --id from this JSON file, the one `ichnos plan` reads")
     run.add_argument("command", nargs=argparse.REMAINDER)
     run.set_defaults(func=cmd_run)
+
+    plan = sub.add_parser("plan", help="say which units of a JSON file, and which CI jobs, have nothing to do")
+    _common(plan)
+    plan.add_argument("units", help="JSON file of {id, cmd, job}, or - for stdin")
+    plan.add_argument("--key", action="append", default=[])
+    plan.add_argument("--portable", action="store_true")
+    plan.add_argument("--json", action="store_true", help="print the answer as JSON")
+    plan.set_defaults(func=cmd_plan)
+
+    gather = sub.add_parser("verdict", help="in a job that gathers the others: fail unless each one passed, "
+                            "or was skipped because `ichnos plan` said so")
+    gather.add_argument("--needs", help="GitHub's toJSON(needs) (default: $ICHNOS_NEEDS)")
+    gather.set_defaults(func=cmd_verdict)
 
     for name, func, text in (("seen", cmd_seen, "say whether these exact files already passed a named job"),
                              ("remember", cmd_remember, "record that these exact files passed a named job")):

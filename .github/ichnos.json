@@ -1,0 +1,17 @@
+[
+  {
+    "id": "tests-strace",
+    "job": "test",
+    "cmd": "ICHNOS_TRACER=strace PYTHONPATH=src python3 -m unittest discover -s tests -v"
+  },
+  {
+    "id": "tests-ebpf",
+    "job": "test",
+    "cmd": "ICHNOS_TRACER=ebpf PYTHONPATH=src python3 -m unittest discover -s tests -v"
+  },
+  {
+    "id": "docs",
+    "job": "build",
+    "cmd": "pip install -q -r requirements-docs.txt && bash scripts/build-site.sh"
+  }
+]

@@ -11,6 +11,27 @@ inputs:
       a plain command is run as usual and never skipped.
     required: false
     default: ""
+  plan:
+    description: >
+      A JSON file of units: `[{"id": "docs", "cmd": "bash build.sh", "job": "docs"}]`. Sets the
+      output `skip` to a JSON object saying, for each job, whether every one of its units passed
+      before on files that have not changed since: `{"docs": true, "tests": false}`. Nothing is
+      run or installed: use it in a first job, and give the others
+      `if: fromJSON(needs.plan.outputs.skip).docs != true`. Read access is enough.
+    required: false
+    default: ""
+  key:
+    description: >
+      Anything else the planned units depend on, one per line. Give the same to
+      `ichnos run --units FILE --id NAME --key ...` in the job that runs them.
+    required: false
+    default: ""
+  needs:
+    description: >
+      `toJSON(needs)`, in a job that gathers the others with `if: always()`. The step fails unless
+      each of them passed, or was skipped because the plan said so.
+    required: false
+    default: ""
   seen:
     description: >
       Names of jobs, separated by spaces. Sets the output `seen` to `true` when these exact files
@@ -55,6 +76,15 @@ inputs:
     default: "."
 
 outputs:
+  skip:
+    description: "With `plan`: a JSON object, job name to `true` when the job has nothing to do."
+    value: ${{ steps.plan.outputs.skip }}
+  run:
+    description: "With `plan`: a JSON list of the units that have to run."
+    value: ${{ steps.plan.outputs.run }}
+  all:
+    description: "With `plan`: `true` when no unit has to run."
+    value: ${{ steps.plan.outputs.all }}
   seen:
     description: "`true` when the files at hand already passed every job named in `seen`."
     value: ${{ steps.seen.outputs.seen || steps.passed.outputs.seen }}
@@ -91,14 +121,34 @@ runs:
         args=(); while IFS= read -r job; do [ -z "$job" ] || args+=(--job "$job"); done <<< "$ICHNOS_JOBS"
         ichnos passed-in-pull-request --quiet "${args[@]}"
 
+    - name: Did the jobs pass, or were they skipped as planned
+      if: inputs.needs != ''
+      shell: bash
+      env:
+        ICHNOS_NEEDS: ${{ inputs.needs }}
+      run: ichnos verdict
+
     - name: Fetch the shared memory
-      if: inputs.run != '' || inputs.seen != '' || inputs.remember != ''
+      if: inputs.run != '' || inputs.seen != '' || inputs.remember != '' || inputs.plan != ''
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
         ICHNOS_REMOTE: ${{ inputs.remote }}
       run: |
         ichnos memo pull --remote "$ICHNOS_REMOTE" || echo "::warning::Ichnos could not fetch the shared memory."
+
+    - name: Which jobs have nothing to do
+      id: plan
+      if: inputs.plan != ''
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        ICHNOS_SIGNING_KEY: ${{ inputs.signing-key }}
+        ICHNOS_UNITS: ${{ inputs.plan }}
+        ICHNOS_KEYS: ${{ inputs.key }}
+      run: |
+        args=(); while IFS= read -r key; do [ -z "$key" ] || args+=(--key "$key"); done <<< "$ICHNOS_KEYS"
+        ichnos plan "$ICHNOS_UNITS" "${args[@]}"
 
     - name: Were these files seen before
       id: seen
