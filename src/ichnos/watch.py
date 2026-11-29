@@ -187,6 +187,16 @@ def stop(root: Path, name: str, timeout: float = 120.0) -> tuple[Footprint | Non
     # The paths are made again here, not read back: what a file says never names what root stops.
     script, out, err = folder / f"{style}.bt", folder / f"{style}.out", folder / f"{style}.err"
     sudo = ebpf._root() or []
+    # A watcher that ended before now saw only the beginning of the job. It must still be there,
+    # and it must have seen one more file, made and read at this very moment.
+    alive = _running(script)
+    last = Path(_gitdir(root, folder)) / ("ichnos-canary-" + os.urandom(6).hex())
+    try:
+        last.write_text("ichnos")
+        late_inode = last.stat().st_ino
+        last.read_text()
+    except OSError:
+        late_inode = None
     # Stopped first: describing the repository again reads all of it.
     _signal(sudo, "INT", script)
     deadline = time.time() + timeout
@@ -195,6 +205,10 @@ def stop(root: Path, name: str, timeout: float = 120.0) -> tuple[Footprint | Non
     late = _running(script)
     if late:
         _signal(sudo, "KILL", script)
+    try:
+        last.unlink()
+    except OSError:
+        pass
     token = str(state.get("token", ""))
     if re.fullmatch(r"[0-9a-f]{12}", token):
         for name in ("", ".link"):
@@ -221,6 +235,8 @@ def stop(root: Path, name: str, timeout: float = 120.0) -> tuple[Footprint | Non
         return None, ["the watcher reported a problem: " + " ".join(errors.split())[-200:]], seconds, snapshot
     if any(len(table) >= KEYS for table in tables.values()):
         return None, [f"more than {KEYS} files were touched: some were not counted"], seconds, snapshot
+    if not alive or late_inode is None or late_inode not in tables["o"]:
+        return None, ["the watcher ended before the job did"], seconds, snapshot
     if any(inode not in tables[table] for table, inode in state["canary"].items()):
         return None, ["the inode numbers the kernel reports do not match those of the files here"], seconds, snapshot
     # The job must leave the repository as it found it: a file it rewrote was read under an

@@ -81,6 +81,13 @@ class TestWatch(Case):
         self.assertIn("it was not being watched", said)
         self.assertFalse(self.skipped())
 
+    def test_a_watcher_that_ended_early_saw_too_little(self):
+        sudo = ebpf._root() or []
+        stop = " ".join([*sudo, "pkill", "-INT", "-f", "'^bpftrace .*ichnos-watch-'"])
+        said = self.job(f"cat data/a.txt; {stop}; sleep 1; cat data/b.txt")
+        self.assertIn("the watcher ended before the job did", said)
+        self.assertFalse(self.skipped())
+
     def test_a_table_that_fills_up_is_a_doubt(self):
         self.env["ICHNOS_WATCH_KEYS"] = "20"
         self.assertIn("some were not counted", self.job("ls -R /usr/lib > /dev/null; cat data/a.txt"))
