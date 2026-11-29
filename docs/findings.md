@@ -110,10 +110,23 @@ Elapsed time, first round (the second was disturbed by other work on the machine
 | eBPF | 225 | 1.4× |
 | `strace` | 327 | 2.1× |
 
-With eBPF the commands themselves run at full speed: on 60 classes run one at a time, 55 s against
-51 to 56 s plain. The 67 s above are Ichnos reading 1.5 GB of trace once the tests are over, on
-all processors. That is where to look next: a quarter of the events are of no use and could be
-dropped in the kernel.
+Reading the trace was then made faster (a path without escapes is not decoded, what a path stands
+for is remembered, a path looked at many times is recorded once), with identical footprints for
+all 1,132 classes under both tracers. Where the time of an eBPF run goes now, two runs:
+
+| | Seconds |
+|---|---|
+| Running the tests | 192 and 209, against 148 and 179 plain |
+| Waiting for `bpftrace` to finish writing | 10 and 7 |
+| Reading the trace | 24 and 24 (about 44 before) |
+| Remembering the results | 1 |
+| Whole run | 226 and 242: 1.4× plain, as before |
+
+So the faster reading did not shorten the whole run. Run one at a time, the tests are not slowed
+by eBPF (60 classes: 55 s against 51 to 56 s plain). Eight at a time they are, by 30 to 40 s,
+and `bpftrace` is still several seconds behind when they end: it writes 1.5 GB of text from a
+single thread. Plain runs on this machine also vary by 30 s from one to the next, so these
+figures are rough. The next gain is in producing fewer events, not in reading them faster.
 
 On a GitHub-hosted runner (4 processors, Linux 7.0, `bpftrace` 0.25): a session starts in 0.8 s
 and stops in 0.3 s, all four processors are seen, and the 67 tests of Ichnos pass under eBPF.
