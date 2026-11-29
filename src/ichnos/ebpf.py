@@ -100,13 +100,12 @@ def program(mark: str, events: str = EVENTS) -> str:
     out = [
         ready % "A",
         # A unit asks to be watched, and the session is told to end, through paths no one else uses.
-        'tracepoint:syscalls:sys_enter_chdir /strncmp(str(args->filename), "%s/", %d) == 0/ {' % (mark, len(mark) + 1),
-        '  if (strncmp(str(args->filename), "%s/exit", %d) == 0) { exit(); }' % (mark, len(mark) + 5),
-        '  if (strncmp(str(args->filename), "%s/unit/", %d) == 0) {' % (mark, len(mark) + 6),
-        "    @p[tid] = 1;",
-        "    printf(" + row.format(name="mark", ret="0", a="0", b="0", s="str(args->filename)") + ");",
-        "  }",
-        "}",
+        # One plain probe each: bpftrace 0.25 printed nothing from a condition nested in a probe.
+        'tracepoint:syscalls:sys_enter_chdir /strncmp(str(args->filename), "%s/exit", %d) == 0/ { exit(); }'
+        % (mark, len(mark) + 5),
+        'tracepoint:syscalls:sys_enter_chdir /strncmp(str(args->filename), "%s/unit/", %d) == 0/ { @p[tid] = 1; '
+        % (mark, len(mark) + 6)
+        + "printf(" + row.format(name="mark", ret="0", a="0", b="0", s="str(args->filename)") + "); }",
         "tracepoint:sched:sched_process_fork /@p[args->parent_pid]/ { @p[args->child_pid] = 1;",
         '  printf("%llu\\t%d\\t%d\\tfork\\t%d\\t0\\t0\\t-\\t\\n", nsecs, pid, tid, args->child_pid); }',
         "tracepoint:sched:sched_process_exit /@p[tid]/ { delete(@p[tid]); delete(@s[tid]); "

@@ -38,8 +38,6 @@ jobs:
         timeout-minutes: 5
         run: |
           PYTHONPATH=src python3 validation/ebpf_probe.py 2
-          sudo timeout -s INT 5 bpftrace -e 'tracepoint:syscalls:sys_enter_chdir /strncmp(str(args->filename), "/.zz/", 5) == 0/ { if (strncmp(str(args->filename), "/.zz/unit/", 10) == 0) { @p[tid] = 1; printf("mark %d\n", tid); } } tracepoint:syscalls:sys_enter_openat /@p[tid]/ { printf("openat %d %s\n", tid, str(args->filename)); } tracepoint:sched:sched_process_exit /@p[tid]/ { printf("exit %d\n", tid); delete(@p[tid]); }' > /tmp/mini.log 2>&1 &
-          sleep 3; sh -c 'cd /.zz/unit/0 2>/dev/null; exec cat /etc/hostname'; sleep 3; grep -v "WARNING\|~~\|^tracepoint" /tmp/mini.log | head -20
       - name: Tests, traced with eBPF
         timeout-minutes: 6
         run: ICHNOS_TRACER=ebpf PYTHONPATH=src python3 -m unittest discover -s tests -v -f
