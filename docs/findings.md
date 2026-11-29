@@ -1,14 +1,15 @@
 # Findings
 
 Measured on 29 November 2026 with Ichnos itself, in a Linux container on an arm64 Mac. On a
-GitHub-hosted runner only Ichnos's own tests have run: tracing works there, low-overhead mode included.
+GitHub-hosted runner only Ichnos's own tests and its action have run: tracing works there, low-overhead mode included,
+and a second run on unchanged files is skipped through the shared memory.
 
 ## Does it work
 
 | Check | Result |
 |---|---|
-| Unit and end-to-end tests | 36 pass on Linux, and on a GitHub-hosted runner |
-| `ai-running-coach`, 1,118 `unittest` classes | 1,108 remembered, 10 fail in the container with or without tracing |
+| Unit and end-to-end tests | 50 pass on Linux, and on a GitHub-hosted runner |
+| `ai-running-coach`, 1,119 `unittest` classes | 1,111 remembered, 8 fail in the container |
 | `home-assistant-csnet-home`, 35 `pytest` files | 33 remembered, 2 fail in the container; second run skips all 33 |
 | Tracing overhead, `ai-running-coach` | 1.6× elapsed (201 s to 327 s on 8 CPUs), 1.3× CPU time |
 | Tracing overhead, `csnet-home` | 1.2× CPU time (61 s to 74 s) |
@@ -24,48 +25,64 @@ then checked at the new one. 22 classes were skipped. Run anyway, all 22 passed 
 the same files. The sample is small because three weeks of changes invalidated nearly everything.
 
 **Merge by merge over the same 12 merges.** Ichnos runs at each merge with the memory built so
-far, then every skipped class is run anyway and compared (`validation/walk.py`).
+far, then every skipped class is run anyway and compared (`validation/walk.py`). Final run:
 
 | | |
 |---|---|
-| Skips audited | 8,108, out of 13,525 class runs |
-| Skipped classes that failed when run anyway | 1 |
-| Skipped classes whose footprint differed when run anyway | 10 |
-| Test time skipped | 44% (11,330 of 25,544 CPU seconds) |
-| Classes skipped per merge | from 63 to 1,119 of about 1,130 |
+| Skips audited | 8,126, out of 13,537 class runs |
+| Skipped classes that failed when run anyway | 0 |
+| Skipped classes whose footprint differed when run anyway | 0 |
+| Test time skipped | 43% (12,745 of 29,351 CPU seconds) |
+| Classes skipped per merge | from 63 to 1,122 of about 1,130 |
 
-Both kinds of discrepancy were real problems:
+The audit was run three times, and each of the first two found a bug that is now fixed:
 
-- **The wrong skip was a flaky test.** `test_llm_subscriptions.ReviewFixTests` fails in the
-  container at 12 of the 13 revisions. It passed once, the pass was remembered, and the next merge
-  skipped it. Ichnos does not handle this yet: see the known gaps in [the design](design.md).
-- **The differing footprints were a parsing bug.** `strace` pads the result of a short line with
-  spaces, and those lines were dropped: about one call in a thousand, usually the second half of a
-  call that another process interrupted. A read lost that way left the file out of the footprint,
-  so a wrong skip was possible, although none was observed. Fixed; the same test now gives an
-  identical footprint on six runs in a row.
+1. **Copying a `.pyc` counted as reading its source.** Footprints of some tests went from about
+   15 files to about 100. An error on the safe side: needless runs, no wrong skip.
+2. **Padded `strace` lines were dropped.** `strace` pads the result of a short line with spaces,
+   and those lines were ignored: about one call in a thousand. A read lost that way left the file
+   out of the footprint, so a wrong skip was possible. It showed as 10 footprints that differed
+   between two runs of the same test.
 
-These figures come from the run before the parsing fix. The audit is being repeated with it.
-
-An earlier audit found a precision bug: copying a `.pyc` counted as reading its source, which
-inflated the footprint of some tests from about 15 files to about 100.
+The second run also had **one wrong skip, caused by a flaky test**:
+`test_llm_subscriptions.ReviewFixTests` fails in the container at 12 of 13 revisions, passed once,
+and was skipped at the next merge. Ichnos now remembers failures and puts a pass that follows a
+failure on probation ([design](design.md#flaky-tests)), which would have caught it. That rule was
+added after the final run, where the test happened never to pass, so the audit does not show it
+at work.
 
 Not yet repeated with the real tool: the mutation test of the feasibility study.
+
+## What it costs in waiting time
+
+Skipping 43% of the test time did not make `ai-running-coach` faster. Elapsed time of the suite on
+8 CPUs, second audit run:
+
+| | Seconds |
+|---|---|
+| Without Ichnos (measured at one revision) | 201 |
+| With Ichnos, mean of the 12 merges | 198 |
+| With Ichnos, median merge | 185 |
+| Best three merges, nearly everything skipped | 33 to 34 |
+| Worst five, nearly everything run again | 269 to 399 |
+
+Tracing costs 1.6× here. A merge that touches a module read by most tests runs everything, traced,
+and those merges cancel the gain of the others. The elapsed times of the final run are not used:
+other work was running on the machine.
 
 ## How much it saves
 
 `ichnos estimate` replays the last 100 commits of the main line against today's footprints.
-These figures predate the two fixes above and have not been measured again.
+The `ai-running-coach` line was measured after the two fixes, the other one before.
 
 | Repository | Units | Work still run, mean | Median commit | Commits running nothing | Commits running 90% or more |
 |---|---|---|---|---|---|
-| `ai-running-coach` | 1,129 classes | 66% | 91% | 3 | 54 |
+| `ai-running-coach` | 1,132 classes | 58% | 68% | 3 | 38 |
 | `home-assistant-csnet-home` | 33 files | 54% | 29% | 16 | 46 |
 
 `ai-running-coach` gains little per commit. A handful of modules are read by more than 800 of its
-1,129 classes (`coach_config.py`, `arc_contract.py`, `arc_metrics.py`), and 18 of the last 100
-commits touch one of them. Dropping folder listings from the footprints would only move the mean
-from 66% to 60%, so coupling in the code, not the tracing rules, sets the limit.
+classes (`coach_config.py`, `arc_contract.py`, `arc_metrics.py`), and 18 of the last 100 commits
+touch one of them. Coupling in the code, not the tracing rules, sets the limit.
 
 ## The other repositories
 
@@ -88,5 +105,21 @@ of it if the pull request's results are in the shared memory.
 Durations are whole workflow runs, setup included. All these repositories are public, so the gain
 is waiting time, not money.
 
-Only the two repositories in the previous section were traced. For the others the per-commit
-saving is unknown: `graft` needs Postgres and Vitest, `leanproxy-mcp` and `pinakas` are Go.
+Only the two repositories in the previous section were traced with a passing result.
+
+### `ai-nutrition-coach`
+
+It is a Node and pnpm monorepo (Vitest, Playwright, docker), not Python.
+
+- **Tracing follows Node.** One traced `pnpm test` gave a footprint of 898 of the 1,323 files,
+  among them `docs/`, `infra/nginx` and the workflow files that the repository's hand-written
+  path filter lists by hand as "read by the unit tests".
+- **A time-limited test failed under tracing** (5 s limit, took 7.9 s). The machine was busy with
+  the audit at the time, so this needs to be measured again before blaming the tracing alone.
+- **As a single unit the suite reads two thirds of the repository**, so tracing would add little
+  over the existing path filter. Splitting it per test file was not tried.
+- **The sure gain needs no tracing.** `ichnos passed-in-pull-request` asks GitHub whether the
+  merged pull request passed the same jobs on the same git tree. Replayed on the last 40 commits
+  of `main`: 15 would not have repeated their tests, 10 came from a pull request that was not up
+  to date, and 15 from a pull request whose tests the path filter had skipped. The 27 of 39 in the
+  table above counted identical files only, not whether the tests had run.
