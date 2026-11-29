@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "website/index.html"
+        ],
+        "createdAt": "2026-11-29T20:47:27.198Z",
+        "reason": "agent: sections and list rows are padded with clamp() values the static scan does not evaluate; checked in the browser at 1440px and 375px"
+      }
+    ]
+  }
+}
