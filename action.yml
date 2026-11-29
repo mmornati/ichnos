@@ -20,10 +20,30 @@ inputs:
       `if: fromJSON(needs.plan.outputs.skip).docs != true`. Read access is enough.
     required: false
     default: ""
+  plan-watched:
+    description: >
+      Names of jobs watched with `watch-start` and `watch-stop`, separated by spaces: they are
+      planned like the units of `plan`, and need no file.
+    required: false
+    default: ""
+  watch-start:
+    description: >
+      Name of this job, in a step right after the checkout. From here to the step with
+      `watch-stop`, Ichnos asks the kernel which files of the repository are opened, looked at or
+      walked through, by any process: your steps, other people's actions, containers. Nothing is
+      wrapped. Needs eBPF (bpftrace as root, as on GitHub's hosted Linux runners).
+    required: false
+    default: ""
+  watch-stop:
+    description: >
+      Name of this job, in its last step: what was touched since `watch-start` is remembered as
+      what the job depends on. The step only runs if the ones before it passed.
+    required: false
+    default: ""
   key:
     description: >
-      Anything else the planned units depend on, one per line. Give the same to
-      `ichnos run --units FILE --id NAME --key ...` in the job that runs them.
+      Anything else the planned units and the watched jobs depend on, one per line. Give the same
+      to `ichnos run --units FILE --id NAME --key ...` in the job that runs them.
     required: false
     default: ""
   needs:
@@ -106,8 +126,10 @@ runs:
       env:
         ICHNOS_HOME: ${{ github.action_path }}
         ICHNOS_TRACES: ${{ inputs.run }}
+        ICHNOS_WATCHES: ${{ inputs.watch-start }}
       run: |
         [ -z "$ICHNOS_TRACES" ] || command -v strace >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq strace; }
+        [ -z "$ICHNOS_WATCHES" ] || command -v bpftrace >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq bpftrace; } || true
         bin="$RUNNER_TEMP/ichnos-bin"
         mkdir -p "$bin"
         # A wrapper, not `pip install`: nothing is added to the project's own Python environment.
@@ -130,6 +152,21 @@ runs:
         args=(); while IFS= read -r job; do [ -z "$job" ] || args+=(--job "$job"); done <<< "$ICHNOS_JOBS"
         ichnos passed-in-pull-request --quiet "${args[@]}"
 
+    # Before anything else of this action reads the repository: that would count as the job's doing.
+    - name: Remember what the job touched
+      if: inputs.watch-stop != ''
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        ICHNOS_SIGNING_KEY: ${{ inputs.signing-key }}
+        ICHNOS_NAME: ${{ inputs.watch-stop }}
+        ICHNOS_KEYS: ${{ inputs.key }}
+        ICHNOS_REMOTE: ${{ inputs.remote }}
+        ICHNOS_SOURCE: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        args=(); while IFS= read -r key; do [ -z "$key" ] || args+=(--key "$key"); done <<< "$ICHNOS_KEYS"
+        ichnos watch stop --id "$ICHNOS_NAME" --pull "$ICHNOS_REMOTE" --source "$ICHNOS_SOURCE" "${args[@]}"
+
     - name: Did the jobs pass, or were they skipped as planned
       if: inputs.needs != ''
       shell: bash
@@ -138,7 +175,7 @@ runs:
       run: ichnos verdict
 
     - name: Fetch the shared memory
-      if: inputs.run != '' || inputs.seen != '' || inputs.remember != '' || inputs.plan != '' || inputs.collect == 'true'
+      if: inputs.run != '' || inputs.seen != '' || inputs.remember != '' || inputs.plan != '' || inputs.plan-watched != '' || inputs.collect == 'true'
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
@@ -148,16 +185,19 @@ runs:
 
     - name: Which jobs have nothing to do
       id: plan
-      if: inputs.plan != ''
+      if: inputs.plan != '' || inputs.plan-watched != ''
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
         ICHNOS_SIGNING_KEY: ${{ inputs.signing-key }}
         ICHNOS_UNITS: ${{ inputs.plan }}
+        ICHNOS_WATCHED: ${{ inputs.plan-watched }}
         ICHNOS_KEYS: ${{ inputs.key }}
       run: |
         args=(); while IFS= read -r key; do [ -z "$key" ] || args+=(--key "$key"); done <<< "$ICHNOS_KEYS"
-        ichnos plan "$ICHNOS_UNITS" "${args[@]}"
+        for job in $ICHNOS_WATCHED; do args+=(--watched "$job"); done
+        [ -z "$ICHNOS_UNITS" ] || args+=("$ICHNOS_UNITS")
+        ichnos plan "${args[@]}"
 
     - name: Were these files seen before
       id: seen
@@ -197,7 +237,7 @@ runs:
 
     - name: Set aside what this job remembered
       id: fresh
-      if: always() && (inputs.run != '' || inputs.remember != '') && inputs.publish == 'artifact'
+      if: always() && (inputs.run != '' || inputs.remember != '' || inputs.watch-stop != '') && inputs.publish == 'artifact'
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
@@ -243,7 +283,7 @@ runs:
 
     - name: Publish the shared memory
       if: >-
-        always() && (inputs.run != '' || inputs.remember != '') &&
+        always() && (inputs.run != '' || inputs.remember != '' || inputs.watch-stop != '') &&
         (inputs.publish == 'always' || (inputs.publish == 'auto' &&
         (github.event_name != 'pull_request' ||
         github.event.pull_request.head.repo.full_name == github.repository)))
@@ -253,3 +293,12 @@ runs:
         ICHNOS_REMOTE: ${{ inputs.remote }}
       run: |
         ichnos memo push --remote "$ICHNOS_REMOTE" || echo "::warning::Ichnos could not publish the shared memory. Does the job have contents write permission?"
+
+    # Last: nothing this action does afterwards is taken for the job's doing.
+    - name: Watch the job from here
+      if: inputs.watch-start != ''
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        ICHNOS_NAME: ${{ inputs.watch-start }}
+      run: ichnos watch start --id "$ICHNOS_NAME"
