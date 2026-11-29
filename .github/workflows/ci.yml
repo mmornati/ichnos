@@ -33,10 +33,10 @@ jobs:
     if: fromJSON(needs.plan.outputs.skip).test != true
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    permissions:
-      contents: write # publishes refs/ichnos/memo
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install strace and bpftrace
         run: |
           if ! command -v strace >/dev/null || ! command -v bpftrace >/dev/null; then
@@ -52,7 +52,7 @@ jobs:
       - name: Tests under each tracer, themselves traced
         uses: ./
         with:
-          signing-key: ${{ secrets.ICHNOS_SIGNING_KEY }}
+          publish: artifact # read access only here: the memory job publishes
           run: |
             ichnos run --units .github/ichnos.json --id tests-strace
             ichnos run --units .github/ichnos.json --id tests-ebpf
@@ -81,6 +81,21 @@ jobs:
       - uses: ./
         with:
           remember: demo-job
+
+  # The only job that can write the shared memory, and it runs none of the project's code.
+  memory:
+    if: always() && needs.test.result != 'skipped'
+    needs: [test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # publishes refs/ichnos/memo
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./
+        with:
+          collect: true
+          signing-key: ${{ secrets.ICHNOS_SIGNING_KEY }}
 
   # The one check to require: every job passed, or was skipped because the plan said so.
   ci-ok:

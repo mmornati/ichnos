@@ -315,7 +315,14 @@ def cmd_memo(args) -> int:
     from . import memo
 
     root, store = _setup(args)
-    if args.action == "pull":
+    if args.action in ("take", "fresh") and not args.folder:
+        sys.exit(f"ichnos memo {args.action}: which folder?")
+    if args.action == "fresh":
+        print(f"ichnos: {memo.fresh(root, store.path, Path(args.folder))} new remembered runs left in {args.folder}")
+    elif args.action == "take":
+        taken = memo.take(Path(args.folder), store.path, store.signing_key)
+        print(f"ichnos: {taken} remembered runs taken from {args.folder}")
+    elif args.action == "pull":
         print(f"ichnos: {memo.pull(root, store.path, args.remote)} remembered runs fetched from {args.remote}")
     else:
         print(f"ichnos: {memo.push(root, store.path, args.remote)} remembered runs published to {args.remote}")
@@ -422,8 +429,9 @@ def main(argv: list[str] | None = None) -> int:
     estimate.add_argument("--store")
     estimate.set_defaults(func=cmd_estimate)
 
-    memo = sub.add_parser("memo", help="share the memory through the git remote (refs/ichnos/memo)")
-    memo.add_argument("action", choices=["pull", "push"])
+    memo = sub.add_parser("memo", help="share the memory through the git remote (refs/ichnos/memo); take adds the records of a folder")
+    memo.add_argument("action", choices=["pull", "push", "fresh", "take"])
+    memo.add_argument("folder", nargs="?", help="for fresh: where to leave the records the remote does not have; for take: such a folder")
     memo.add_argument("--remote", default="origin")
     memo.add_argument("--root")
     memo.add_argument("--store")

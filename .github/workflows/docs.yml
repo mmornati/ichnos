@@ -39,10 +39,10 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || fromJSON(needs.plan.outputs.skip).build != true
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    permissions:
-      contents: write # publishes refs/ichnos/memo
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -52,13 +52,28 @@ jobs:
       - name: Install MkDocs and build the site (landing at the root, docs under /docs/), traced
         uses: ./
         with:
-          signing-key: ${{ secrets.ICHNOS_SIGNING_KEY }}
+          publish: artifact # read access only here: the memory job publishes
           run: ichnos run --no-skip --units .github/ichnos.json --id docs ${{ github.event_name != 'pull_request' && '--key deploy' || '' }}
       - name: Upload the Pages artifact
         if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: site
+
+  # The only job that can write the shared memory, and it runs none of the project's code.
+  memory:
+    if: always() && needs.build.result != 'skipped'
+    needs: [build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # publishes refs/ichnos/memo
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./
+        with:
+          collect: true
+          signing-key: ${{ secrets.ICHNOS_SIGNING_KEY }}
 
   deploy:
     if: github.event_name != 'pull_request'

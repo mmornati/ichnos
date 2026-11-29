@@ -52,6 +52,63 @@ def pull(root: Path, store: Path, remote: str = "origin") -> int:
     return len(wanted)
 
 
+def fresh(root: Path, store: Path, folder: Path) -> int:
+    """Copies to a folder the records the shared ref does not hold yet: what this job learned."""
+    import shutil
+
+    known = set(_git(root, "ls-tree", "-r", "--name-only", REF, check=False).stdout.splitlines())
+    count = 0
+    for file in sorted(Path(store).glob("*/*/*.json")):
+        name = file.relative_to(store).as_posix()
+        if name in known or not RECORD.match(name) or file.is_symlink():
+            continue
+        target = Path(folder) / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(file, target)
+        count += 1
+    return count
+
+
+def take(source: Path, store: Path, signing_key: str | None = None) -> int:
+    """Adds to the memory the records another job left in a folder. Returns how many were new.
+
+    For a job that runs code with read access only: it hands its records over as files, and a job
+    that runs nothing else publishes them. Like the shared ref, the folder is foreign data: only
+    plain record files at the place a record belongs are taken. With a signing key they are signed
+    here, so the job that ran the code needs neither the key nor write access.
+    """
+    import json
+
+    from .store import _signature, _status
+
+    source, taken = Path(source), 0
+    if not source.is_dir():
+        return 0
+    for file in sorted(source.glob("*/*/*.json")):
+        name = file.relative_to(source).as_posix()
+        if not RECORD.match(name) or file.is_symlink() or not file.is_file() or file.stat().st_size > 50_000_000:
+            continue
+        try:
+            record = json.loads(file.read_text())
+            body = record["footprint"]
+            if not isinstance(body, dict):
+                continue
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        target = store / name
+        if target.exists() or any(part.is_symlink() for part in (store, target.parent.parent, target.parent)):
+            continue
+        if signing_key:
+            record["signature"] = _signature(signing_key, file.parent.name, body, _status(record))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        marker = store / ".gitignore"
+        if not marker.exists():
+            marker.write_text("*\n")
+        target.write_text(json.dumps(record, sort_keys=True))
+        taken += 1
+    return taken
+
+
 def push(root: Path, store: Path, remote: str = "origin") -> int:
     """Publishes the local memory, merged with what the remote already has."""
     pull(root, store, remote)
