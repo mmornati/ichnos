@@ -70,6 +70,21 @@ class TestWatch(Case):
         self.write("docs/guide.md", "edited")
         self.assertTrue(self.skipped())
 
+    def test_a_python_source_whose_bytecode_was_already_there_is_still_depended_on(self):
+        run = f"cd lib && {sys.executable} -c 'import mod'"
+        subprocess.run(["bash", "-ec", run], cwd=self.root, check=True)  # before the watching: compiles
+        self.job(run)
+        self.assertTrue(self.skipped())
+        self.write("lib/mod.py", "VALUE = 2\n")
+        self.assertFalse(self.skipped())
+
+    def test_looking_can_be_made_to_count_as_reading(self):
+        self.assertIn("watching", self.ichnos("watch", "start", "--id", "job").stderr)
+        subprocess.run(["stat", "other/c.txt"], cwd=self.root, check=True, capture_output=True)
+        self.ichnos("watch", "stop", "--id", "job", "--strict-stat")
+        self.write("other/c.txt", "edited")
+        self.assertFalse(self.skipped())
+
     def test_a_job_that_changes_the_repository_is_not_remembered(self):
         self.assertIn("the job changed files of the repository", self.job("echo more >> data/a.txt"))
         git(self.root, "checkout", "-q", ".")

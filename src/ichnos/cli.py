@@ -181,7 +181,7 @@ def cmd_watch(args) -> int:
         if not started and os.environ.get("GITHUB_ACTIONS"):
             print(f"::warning::Ichnos cannot watch {args.id} on this runner: {how}")
         return 0
-    footprint, why, seconds, snapshot = watch.stop(root, args.id)
+    footprint, why, seconds, snapshot = watch.stop(root, args.id, strict_stat=args.strict_stat)
     if args.pull:
         # Only now: fetching the memory while the job was still watched would have counted as its doing.
         from . import memo
@@ -448,6 +448,8 @@ def main(argv: list[str] | None = None) -> int:
     watching.add_argument("--root")
     watching.add_argument("--store")
     watching.add_argument("--source", default="", help="where the result comes from, for the record")
+    watching.add_argument("--strict-stat", action="store_true", help="for stop: treat every file that was only "
+                          "looked at as if its content had been read")
     watching.add_argument("--pull", metavar="REMOTE", help="for stop: fetch the shared memory from this remote "
                           "once the watching has ended")
     watching.set_defaults(func=cmd_watch)
