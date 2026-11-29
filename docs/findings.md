@@ -149,3 +149,6 @@ It is a Node and pnpm monorepo (Vitest, Playwright, docker), not Python.
   of `main`: 15 would not have repeated their tests, 10 came from a pull request that was not up
   to date, and 15 from a pull request whose tests the path filter had skipped. The 27 of 39 in the
   table above counted identical files only, not whether the tests had run.
+- **Seen working.** The change was merged in ai-nutrition-coach#80. Its own merge was the first
+  case: on `main`, unit, unit-dst, build and both e2e jobs were skipped, `ci-ok` was green and
+  the image was published. The whole run took 3.7 minutes, against a median of 5.9.
