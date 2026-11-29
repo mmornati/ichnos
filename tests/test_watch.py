@@ -90,7 +90,10 @@ class TestWatch(Case):
 
     def test_a_table_that_fills_up_is_a_doubt(self):
         self.env["ICHNOS_WATCH_KEYS"] = "20"
-        self.assertIn("some were not counted", self.job("ls -R /usr/lib > /dev/null; cat data/a.txt"))
+        said = self.job("ls -R /usr/lib > /dev/null; cat data/a.txt")
+        # An old bpftrace says nothing and the table is found full; a newer one complains.
+        self.assertRegex(said, "some were not counted|the watcher reported a problem")
+        self.assertFalse(self.skipped())
 
     def test_a_planned_file_can_name_watched_jobs(self):
         self.job("cat data/a.txt", "lint")
