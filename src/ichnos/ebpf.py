@@ -86,9 +86,9 @@ def program(mark: str, events: str = EVENTS) -> str:
     # bpftrace attaches its probes one after the other, in the order of the script or the reverse.
     # The same probe is therefore written first and last: once both answer, all the others do.
     ready = ('tracepoint:syscalls:sys_enter_chdir /strncmp(str(args->filename), "%s/ready", %d) == 0/ '
-             '{ printf("READY-%%s\\n", "%%s"); }' % (mark, len(mark) + 6))
+             '{ printf("READY-%%s\\n"); }' % (mark, len(mark) + 6))
     out = [
-        ready % ("A", "A"),
+        ready % "A",
         # A unit asks to be watched, and the session is told to end, through paths no one else uses.
         'tracepoint:syscalls:sys_enter_chdir /strncmp(str(args->filename), "%s/", %d) == 0/ {' % (mark, len(mark) + 1),
         '  if (strncmp(str(args->filename), "%s/exit", %d) == 0) { exit(); }' % (mark, len(mark) + 5),
@@ -124,7 +124,7 @@ def program(mark: str, events: str = EVENTS) -> str:
             out.append(f"tracepoint:syscalls:sys_exit_{trace} /@n[tid]/ {{ printf("
                        + row.format(name=name, ret="args->ret", a="@a[tid]", b="@b[tid]", s='""')
                        + "); delete(@n[tid]); delete(@a[tid]); delete(@b[tid]); }")
-    out.append(ready % ("B", "B"))
+    out.append(ready % "B")
     out.append("END { clear(@p); clear(@s); clear(@n); clear(@a); clear(@b); }")
     return "\n".join(out) + "\n"
 
