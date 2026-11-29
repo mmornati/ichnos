@@ -81,8 +81,33 @@ def _inodes(root: Path, snapshot: Snapshot) -> dict[str, int]:
     return table
 
 
-def _running(script: str) -> bool:
-    return subprocess.run(["pgrep", "-f", script], capture_output=True).returncode == 0
+def _gitdir(root: Path, folder: Path) -> str:
+    """Where the check files go: next to the repository and on its filesystem, yet not one of its files."""
+    return subprocess.run(["git", "-C", str(root), "rev-parse", "--absolute-git-dir"], capture_output=True,
+                          text=True).stdout.strip() or str(folder)
+
+
+def _mine(folder: Path) -> bool:
+    """Whether the folder is ours alone. What it holds decides which process root stops, and
+    what is remembered: on a machine with other users, a folder they could write is not believed."""
+    try:
+        st = os.lstat(folder)
+    except OSError:
+        return False
+    import stat
+    return stat.S_ISDIR(st.st_mode) and st.st_uid == os.geteuid() and not st.st_mode & 0o022
+
+
+def _pattern(script: Path) -> str:
+    return "^bpftrace .*" + re.escape(str(script)) + "$"
+
+
+def _running(script: Path) -> bool:
+    return subprocess.run(["pgrep", "-f", _pattern(script)], capture_output=True).returncode == 0
+
+
+def _signal(sudo: list[str], signal: str, script: Path) -> None:
+    subprocess.run([*sudo, "pkill", "-" + signal, "-f", _pattern(script)], capture_output=True)
 
 
 def start(root: Path, name: str, timeout: float = 30.0) -> tuple[bool, str]:
@@ -93,13 +118,16 @@ def start(root: Path, name: str, timeout: float = 30.0) -> tuple[bool, str]:
     folder = state_dir(root, name)
     stop_quietly(folder)
     shutil.rmtree(folder, ignore_errors=True)
-    folder.mkdir(parents=True)
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        folder.mkdir(mode=0o700)  # fails if someone else put one there in the meantime
+    except OSError as error:
+        return False, f"{folder} cannot be made: {error}"
     # Before the watching starts: reading the repository to describe it must not count as the job's.
     snapshot = Snapshot.worktree(root)
     state = {"root": str(root), "name": name, "tree": snapshot.tree(), "inodes": _inodes(root, snapshot)}
-    gitdir = subprocess.run(["git", "-C", str(root), "rev-parse", "--absolute-git-dir"], capture_output=True,
-                            text=True).stdout.strip() or str(folder)
-    canary = Path(gitdir) / ("ichnos-canary-" + os.urandom(6).hex())
+    gitdir, token = _gitdir(root, folder), os.urandom(6).hex()
+    canary = Path(gitdir) / ("ichnos-canary-" + token)
     if not os.path.exists("/sys/kernel/tracing/available_filter_functions"):
         # In some containers the list of functions that can be watched is not mounted: bpftrace needs it.
         subprocess.run([*sudo, "mount", "-t", "tracefs", "nodev", "/sys/kernel/tracing"], capture_output=True)
@@ -126,12 +154,11 @@ def start(root: Path, name: str, timeout: float = 30.0) -> tuple[bool, str]:
             canary.read_text()
             os.readlink(link)
             os.stat(canary)
-            state.update(script=str(script), out=str(out), err=str(err), canary=seen, started=time.time(),
-                         files=[str(canary), str(link)])
+            state.update(style=style, canary=seen, started=time.time(), token=token)
             (folder / "state.json").write_text(json.dumps(state))
             return True, style
         why = " ".join(err.read_text(errors="replace").split())[-300:] or why
-        subprocess.run([*sudo, "pkill", "-KILL", "-f", str(script)], capture_output=True)
+        _signal(sudo, "KILL", script)
     shutil.rmtree(folder, ignore_errors=True)
     return False, why
 
@@ -139,42 +166,51 @@ def start(root: Path, name: str, timeout: float = 30.0) -> tuple[bool, str]:
 def stop_quietly(folder: Path) -> None:
     """Ends a watcher left behind by an earlier start of the same job."""
     sudo = ebpf._root()
-    if sudo is not None and folder.is_dir():
-        for script in folder.glob("*.bt"):
-            subprocess.run([*sudo, "pkill", "-KILL", "-f", str(script)], capture_output=True)
+    if sudo is not None and _mine(folder):
+        for style in ("fentry", "kprobe"):
+            _signal(sudo, "KILL", folder / f"{style}.bt")
 
 
 def stop(root: Path, name: str, timeout: float = 120.0) -> tuple[Footprint | None, list[str], float, Snapshot]:
     """Stops watching. Returns the footprint, or None and why the job cannot be remembered."""
     folder = state_dir(root, name)
     try:
+        if not _mine(folder):
+            raise OSError
         state = json.loads((folder / "state.json").read_text())
-    except (OSError, ValueError):
+        style = state["style"]
+        if style not in ("fentry", "kprobe"):
+            raise ValueError
+        seconds = time.time() - float(state["started"])
+    except (OSError, ValueError, KeyError, TypeError):
         return None, ["it was not being watched"], 0.0, Snapshot.worktree(root)
-    seconds = time.time() - state["started"]
+    # The paths are made again here, not read back: what a file says never names what root stops.
+    script, out, err = folder / f"{style}.bt", folder / f"{style}.out", folder / f"{style}.err"
     sudo = ebpf._root() or []
     # Stopped first: describing the repository again reads all of it.
-    subprocess.run([*sudo, "pkill", "-INT", "-f", state["script"]], capture_output=True)
+    _signal(sudo, "INT", script)
     deadline = time.time() + timeout
-    while _running(state["script"]) and time.time() < deadline:
+    while _running(script) and time.time() < deadline:
         time.sleep(0.05)
-    late = _running(state["script"])
+    late = _running(script)
     if late:
-        subprocess.run([*sudo, "pkill", "-KILL", "-f", state["script"]], capture_output=True)
-    for path in state.get("files", []):
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
+        _signal(sudo, "KILL", script)
+    token = str(state.get("token", ""))
+    if re.fullmatch(r"[0-9a-f]{12}", token):
+        for name in ("", ".link"):
+            try:
+                os.unlink(os.path.join(_gitdir(root, folder), "ichnos-canary-" + token + name))
+            except OSError:
+                pass
     snapshot = Snapshot.worktree(root)
     tables: dict[str, set[int]] = {t: set() for t in "opsl"}
     try:
-        with open(state["out"], errors="replace") as lines:
+        with open(out, errors="replace") as lines:
             for line in lines:
                 found = ENTRY.match(line)
                 if found:
                     tables[found.group(1)].add(int(found.group(2)))
-        errors = Path(state["err"]).read_text(errors="replace")
+        errors = err.read_text(errors="replace")
     except OSError:
         return None, ["what the watcher wrote could not be read"], seconds, snapshot
     if not os.environ.get("ICHNOS_KEEP_TRACE"):
