@@ -70,3 +70,7 @@ nav:
   - Ichnos, explained (video): video.md
   - How it works: design.md
   - What was measured: findings.md
+
+# Page views, counted without cookies on the author's server (see assets/hit.js).
+extra_javascript:
+  - assets/hit.js
